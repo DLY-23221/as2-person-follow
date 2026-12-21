@@ -1,0 +1,121 @@
+[
+  {
+    "task": 1,
+    "seq": 347,
+    "stamp": 10454400327000,
+    "track": 1,
+    "goal": 0.86,
+    "valid": true,
+    "cmd": [
+      0.1,
+      0.0,
+      -0.00724
+    ],
+    "why": "NAV_DRIVE",
+    "route": "LATTICE56",
+    "reach": 0.56,
+    "gap_ms": 23.9611,
+    "close24": true,
+    "gap_est_m": 0.9313,
+    "distance": 1.2913,
+    "error_px": 406.0,
+    "distance_request26": "FOLLOW",
+    "corridor38": {
+      "width_m": 0.62,
+      "cmd": [
+        0.1,
+        0.0,
+        -0.00724
+      ],
+      "probe_m": 0.56,
+      "kind": "NAV56",
+      "task": 1,
+      "track": 1,
+      "seq": 347,
+      "stamp": 10454400327000,
+      "off_axis": true,
+      "agreement": 0.0604,
+      "identity": "DISTINCT",
+      "mode": "DRIVE",
+      "proposal": [
+        0.1,
+        0.0,
+        -0.00724
+      ],
+      "scale": 1.0,
+      "route_width_m": 1.0
+    },
+    "checked": [
+      0.1,
+      0.0,
+      -0.00724
+    ],
+    "sweep17": "CLEAR",
+    "t": 34.613844
+  },
+  {
+    "task": 1,
+    "seq": 348,
+    "stamp": 10454500150000,
+    "track": 1,
+    "goal": 0.86,
+    "valid": true,
+    "cmd": [
+      0.0,
+      0.0,
+      0.07
+    ],
+    "why": "ALIGN57",
+    "route": "CHECKED57",
+    "reach": 0.0,
+    "gap_ms": 19.5012,
+    "close24": true,
+    "error_px": 421.5,
+    "align57": {
+      "ref": 347,
+      "age": 0.10343999999999909,
+      "cause": "MIXED_DEPTH",
+      "front": 1.1210901113828642
+    },
+    "action57": "ALIGN",
+    "proof57": {
+      "kind": "ALIGN",
+      "cmd": [
+        0.0,
+        0.0,
+        0.07
+      ],
+      "width": 1.0,
+      "task": 1,
+      "seq": 348,
+      "track": 1,
+      "stamp": 10454500150000,
+      "reach": 0.0,
+      "identity": "DISTINCT",
+      "state": "TRACK",
+      "clear": true,
+      "heading": 0.22561068832874298,
+      "position": [
+        -1.5368481874465942,
+        -0.20048126578330994
+      ],
+      "strip": {
+        "clear": false,
+        "points": 7553,
+        "stamp58": 10454500150000,
+        "raw_ok58": false,
+        "max_gap": 0.05
+      },
+      "remaining": null,
+      "trail58": null,
+      "detectors": 2
+    },
+    "checked": [
+      0.0,
+      0.0,
+      0.07
+    ],
+    "sweep17": "CLEAR",
+    "t": 34.717284
+  }
+]

@@ -1,0 +1,83 @@
+# AS2-W EDU. 仅作之前这台硬件的投影起点。未实测相机光轴转换。
+hardware:
+  interface: enp129s0
+  domain: 0
+  cloud_topic: /utlidar/cloud_livox_mid360
+  cloud_frame: hesai_lidar
+  rpc_timeout_s: 0.65
+  # 相机请求与接收中点、点云到达时间均为本机 monotonic 秒
+  camera_offset_s: 0.0
+  lidar_offset_s: 0.0
+  max_skew_s: 0.105
+  max_age_s: 0.45
+  startup_s: 15
+calibration:
+  verified: false
+  size: [1920, 1080]
+  K: [[540.0, 0, 981.382], [0, 538.758, 555.539], [0, 0, 1]]
+  D: [0.0741864, -0.0674602, 0, 0, 0]
+  # 既有工程的原始雷达到机身矩阵，已含轴约定的 90 度修正
+  R_base_lidar: [[-0.0091101214, 0.1041306382, 0.9945219032], [0.9961947004, 0.0871557163, -0.0000001264], [-0.0866782820, 0.9907374482, -0.1045283891]]
+  t_base_lidar: [0.276663160, 0.0, 0.078862547]
+  # 仅供可视化的假设。光学轴 [右, 下, 前] 暂取 CAD 的 [Y, X, -Z]
+  R_base_optical: [[0, -0.104528, 0.994522], [-1, 0, 0], [0, -0.994522, -0.104528]]
+  t_base_optical: [0.260949879, 0.058425665, 0.083565534]
+perception:
+  weights: weights/yolo11s-seg.pt
+  reid: weights/person-reidentification-retail-0288.xml
+  imgsz: 960
+  imgsz_fast: 512
+  reid_every: 3
+  min_conf: 0.10
+  eligible_conf: 0.42
+  min_height_px: 72
+  tracker:
+    track_high_thresh: 0.30
+    track_low_thresh: 0.10
+    new_track_thresh: 0.40
+    track_buffer: 15
+    match_thresh: 0.85
+    fuse_score: true
+    gmc_method: sparseOptFlow
+    proximity_thresh: 0.05
+    appearance_thresh: 0.78
+    with_reid: true
+    model: auto
+target:
+  same_id_min_cos: 0.46
+  recover_min_cos: 0.76
+  recover_margin: 0.10
+  recover_frames: 3
+  lost_s: 2.0
+  query_fresh_s: 6.0
+  retry_s: 2.0
+  max_queries: 3
+qwen:
+  model: qwen3-vl-plus
+  base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+  timeout_s: 12
+fusion:
+  min_points: 12
+  depth_gap_m: 0.23
+  range_m: [0.40, 8.0]
+  max_jump_m: 0.45
+  max_relative_speed: 2.3
+  min_clearance_points: 5
+  corridor_x_m: [0.38, 1.15]
+  corridor_half_width_m: 0.38
+  corridor_z_m: [-0.20, 0.65]
+  ground_z_m: [-0.69, -0.24]
+  min_ground_points: 12
+control:
+  distance_m: 1.8
+  distance_deadband_m: 0.16
+  yaw_deadband_rad: 0.045
+  rotate_only_rad: 0.34
+  stop_near_m: 1.15
+  max_v: 0.25
+  max_w: 0.40
+  kp_ki_kd_v: [0.52, 0.03, 0.04]
+  kp_ki_kd_w: [1.0, 0.02, 0.06]
+  confirmations: 2
+  watchdog_s: 0.32
+

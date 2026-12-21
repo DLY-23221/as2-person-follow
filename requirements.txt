@@ -1,0 +1,12 @@
+# Install the CUDA or CPU builds of torch / torchvision first (scripts/setup.sh).
+torch==2.8.0
+torchvision==0.23.0
+numpy==1.26.4
+opencv-python==4.11.0.86
+openvino==2025.1.0
+ultralytics==8.3.253
+lap>=0.5.12,<0.6
+scipy>=1.11,<1.18
+PyYAML>=6,<7
+requests>=2.32,<3
+

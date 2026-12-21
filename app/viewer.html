@@ -1,0 +1,94 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AS2 R6.63 · 路径和退让复核</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1722;color:#eff7fb;font:15px system-ui,"Noto Sans CJK SC",sans-serif}main{margin:auto;max-width:1130px;padding:20px}header,.controls,.between{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.between{justify-content:space-between}header{margin-bottom:15px}h2{font-size:21px;margin:0}small,p{color:#acbecd;line-height:1.65}b{color:#5cdecb}section,aside{border-radius:15px;background:#142636;padding:16px}.panels{display:grid;grid-template-columns:1.8fr 1fr;gap:14px}canvas{width:100%;display:block;border-radius:8px;background:#0d1d2a}select,button,input{color:#edfaff;font:inherit;border:1px solid #395268;border-radius:7px;background:#1a3245;padding:7px}button{cursor:pointer}button:hover{background:#26516a}input[type=range]{width:100%;padding:0;margin:14px 0;accent-color:#51e1c2}strong{font-variant-numeric:tabular-nums;font-size:22px;display:block;margin:5px 0;overflow-wrap:anywhere}.legend{display:flex;flex-wrap:wrap;gap:11px;font-size:13px;margin-top:12px}aside div.block{padding:14px 0;border-bottom:1px solid #2e4454}p{font-size:14px;margin:7px 0}.controls{gap:8px}#play{background:#117663}#jump{width:85px}#index{font-size:16px}#ref{color:#fbc392}@media(max-width:760px){.panels{grid-template-columns:1fr}main{padding:10px}section{padding:10px}}
+#layers{display:flex;flex-wrap:wrap;gap:7px 14px;margin:8px 0 14px;font-size:14px}#layers input{width:auto;accent-color:#55dacf}#match,#action{overflow-wrap:anywhere}#action{color:#ffd49c}#mark{margin-left:5px}canvas{background:#08141e}#mode{overflow-wrap:anywhere}
+</style>
+<main>
+<header><div><b>AS2 &nbsp; / &nbsp; R6.63</b>　只读分析 · 无运动下发</div><select id="scene" aria-label="选择场景"></select></header>
+<div class="panels"><section><div class="between"><h2 id="title"></h2><span id="index"></span></div><p id="note"></p>
+<div id="layers"><label style="color:#72cdbc"><input type="checkbox" id="floor" checked>当前地面</label><label style="color:#74adff"><input type="checkbox" id="rear" checked>历史地面</label><label style="color:#c4a8eb"><input type="checkbox" id="prior" checked>已对齐的旧图</label><label><input type="checkbox" id="walk" checked>实走轨迹</label><label><input type="checkbox" id="occ" checked>障碍与警示</label></div>
+<canvas id="plot" width="1080" height="890"></canvas>
+<div class="legend"><span style="color:#ffac70">■ 障碍边界</span><span style="color:#54e0c0">━ 规划路线</span><span style="color:#8bacff">┄ 备选路线</span><span style="color:#f1db66">● 目标人</span><span style="color:#d8abfc">┄ 人的历史轨迹</span><span style="color:#ff87c5">● 待复核边缘</span><span>◇ 预测位置</span><span style="color:#889db3">■ 历史占用</span><span style="color:#f18ed2">┄ 上次定位试算</span></div>
+<input type="range" id="bar" min="0" value="0" aria-label="回放进度">
+<div class="controls"><button id="play">播放</button><button id="prev">上一帧</button><button id="next">下一帧</button><select id="rate" aria-label="播放速度"><option>.5×</option><option selected>1×</option><option>2×</option><option>4×</option></select><input type="number" id="jump" aria-label="帧号"><button id="go">跳转</button></div></section>
+<aside><small>规划状态</small><strong id="mode"></strong><p id="explain"></p>
+<div class="block"><small>地图匹配</small><p id="match"></p><small>本帧地图使用</small><p id="fusion"></p><small>脱困与执行</small><p id="action"></p><button id="mark">首次脱困检查</button> <button id="early62">提前选路</button> <button id="reverse62">下一段后退建议</button> <button id="afterwait">长等待后转向</button></div>
+<div class="block"><small>建议前进速度 · m/s</small><strong id="speed"></strong><small>建议角速度 · rad/s　正值向左</small><strong id="turn"></strong><div id="ref"></div></div>
+<div class="block"><small>路线与环境</small><p id="facts"></p></div>
+<div class="block"><small>视图说明</small><p>红色为当帧占用，黄色小格为地面警示。机身朝上，网格间距 0.5 m。浅色外框表示规划包络。图中路线允许延伸到待观测区域，能否执行取决于近场复核。</p><p>目标人位置决定跟随区域，人的历史路线只参与评分。无可用路线时不绘制绿色路线。</p></div>
+<p id="limits"></p></aside></div></main>
+<script>
+const db=/*ROWS*/, $=id=>document.getElementById(id),ctx=$('plot').getContext('2d');
+const labels={open:'空地跟随',corner:'左侧拐角',mirror:'右侧拐角',slit:'30 cm 窄缝绕行',back:'后退脱困',no_rear:'后方不可见',closed:'通道封闭',moving:'移动目标',change:'途中新增障碍'};
+const help={BACKUP57:"直退候选已通过规划检查。是否下发请核对运控记录，实际位移请查看里程计。",VIEWPOINT57:"移动到新观察位置",SCAN57:"转向寻找目标",TARGET_UNCERTAIN:"身份复核中，保留目标并停下。",REVIEW:"正在处理遮挡。",PARTIAL:"重新建立目标深度。",IDENTITY_REVIEW:'暂缓前进，原编号保留。',VISIBLE_NO_FIX:'当前框仍被选中，尚无可靠的三维跟随定位。',VISIBLE_REVIEW:'保留原目标框，复核身份或遮挡。',DRIVE:'沿规划路径前进',PIVOT:'原地调整方向',BACKUP:'已验证倒退走廊，模拟后退',PREPARE_BACKUP:'停稳后准备退出',REPLAN_AFTER_BACKUP:'已退出，重新搜索路线',AT_DISTANCE:'已到跟随距离',START_OVERLAP:'当前规划包络与地图占用重叠，无法由此判定实物接触',NO_FIX:'暂无有效目标三维位置',STALE_OR_MISSING:'数据超时或缺少地图',MEASURED_COLLISION:'按实测速度估计的制动轨迹与占用冲突',BUDGET_NO_REAR:'搜索达到计算预算，无后向观测',NO_ROUTE_NO_REAR:'当前没有找到路径，缺少后向观测',DISCONNECTED_NO_REAR:'目标区域不连通，缺少后向观测',REJECT_SWEEP:'候选路径未通过连续机身扫掠检查'};
+let rows,timer,sim,recorded;
+function paint(packed,color){
+ if(!packed)return;
+ let bytes=atob(packed);ctx.fillStyle=color;
+ for(let i=0;i<bytes.length;i++){
+  let v=bytes.charCodeAt(i); if(!v)continue;
+  for(let j=0;j<8;j++)if(v&(128>>j)){
+   let n=8*i+j,[a,b]=xy([.05*((n>>7)-32),.05*((n%128)-64)]);
+   ctx.fillRect(a-4,b-4,8,8)
+  }
+ }
+}
+const stages={READY:'已选直退，等待下一帧复核',BRAKE:'等待机身停稳',HEADING_CHANGED:'航向发生变化',RECHECK:'逐帧复核直退',REAR_VETO:'后方条件不足',SWEEP_VETO:'直退包络或尾部地面未通过',NEED_NEW_APPROACH:'本次退让已结束，等待新路线',SHORT_OR_CLOSE:'距离不足'};
+const statuses={NEW:'本轮独立建图',ALIGNED:'旧图已对齐',AMBIGUOUS_MAP:'多张旧图难以区分',LOCATING:'等待再次定位',TOO_FEW_LIVE_FEATURES:'结构特征不足',NO_MAP:'未记录地图状态'};
+
+for(let k in db)$('scene').add(new Option(labels[k]||k,k));
+const scale=184,xy=([x,y])=>[540-y*scale,664-x*scale];
+function line(a,color,w,dash=[]){if(!a?.length)return;ctx.beginPath();a.forEach((v,i)=>ctx[i?'lineTo':'moveTo'](...xy(v)));ctx.lineWidth=w;ctx.strokeStyle=color;ctx.setLineDash(dash);ctx.stroke();ctx.setLineDash([])}
+function circle(p,c,r){if(!p)return;ctx.fillStyle=c;ctx.beginPath();ctx.arc(...xy(p),r,0,7);ctx.fill()}
+function render(){
+let r=rows[+$('bar').value],v=r.cmd||[0,0,0];ctx.clearRect(0,0,1080,890);
+for(let i=-8;i<=8;i++){line([[-2,i/2],[4,i/2]],'#1f394b',2);line([[i/2,-3],[i/2,3]],'#1f394b',2)}
+let [old,wall,live,rear,occ,warn]=r.layers60||[];
+if($('prior').checked){paint(old,'#3a344e');paint(wall,'#b392d1')}
+if($('rear').checked)paint(rear,'#336fbb');
+if($('floor').checked)paint(live,'#186c63');
+if($('occ').checked){paint(occ,'#ef6148');paint(warn,'#e7bd5e')}
+if($('walk').checked)line(r.walk60,'white',4);
+$('match').textContent=(statuses[r.site60]||r.site60||'无旧图')+(r.match60?' · '+(r.match60.best||r.match60.name||'')+' · 最近候选数 '+r.match60.candidates:'');
+let f=r.fusion60;
+$('fusion').textContent=f?['局部占用 '+f.current_occ+' 格','后方历史 '+f.rear_history+' 格',f.history_cells!=null?'本轮累计地面 '+f.history_cells+' 格':'',f.prior_policy==='SOFT_ONLY'?'旧图参与选路，墙 '+f.prior_walls+' 格、地面 '+f.prior_floor+' 格，排除重叠或无效 '+f.prior_masked+' 格':'本帧未使用旧图',r.rear58?.source==='ONLINE_MAP'?'退路使用本轮增量地图':r.rear58?.source==='MAP_TRAIL'?'退路使用本轮地面及实走轨迹':r.rear58?.source==='DIRECT'?'后方由当帧直接观测':''].filter(Boolean).join(' · '):'本帧没有融合记录';
+let a=r.attempt60,t61=r.turn61;
+if(t61?.reason==='PIVOT'){
+ let h=t61.delta_rad;
+ line([[0,0],[.68*Math.cos(h),.68*Math.sin(h)]],'#ffdf79',5,[7,4]);
+ circle([.68*Math.cos(h),.68*Math.sin(h)],'#ffdf79',6)
+}
+
+let edge=r.edge62||{};
+$('action').textContent=[r.odom62?('原时刻里程计复核 '+({PASS:'通过',NO_TRAIL:'实走轨迹不足',NO_STATE:'无有效反馈',DIRECT:'使用直接观测'}[r.odom62]||r.odom62)):'',r.early62?'提前选路 '+({LEFT:'向左',RIGHT:'向右',RESCORE:'重算'}[r.early62]||r.early62):'', edge.tips?.length?'稀疏边缘 '+edge.tips.length+' 格，保留当帧占用':'',edge.released?'地面复核后清理 '+edge.released+' 格':'',edge.exit?({SOURCE_CELLS_CLEAR:'原始格边界复核通过',RECEDING_HISTORY:'只允许直退离开历史边缘',OCCUPIED:'直退扫掠与占用冲突',CURRENT_OCC:'当前机身范围有占用'}[edge.exit]||edge.exit):'',a?.resumed62?'同一退让段重新检查':'',t61?.reason==='PIVOT'?('试算原地'+(t61.delta_rad>0?'左':'右')+'转 '+(Math.abs(t61.delta_rad)*180/Math.PI).toFixed(1)+'°'):t61?.reason||'',t61?.left?'左 '+t61.left+' / 右 '+t61.right:'',a?stages[a.phase]||a.phase:'',r.planner_mode56==='REPLAN_AFTER_BACKUP'?'退让阶段结束，按实际位姿重算':'',a?.distance?'拟退 '+Math.round(a.distance*100)+' cm':'',r.rear58?.reason==='REAR_RECHECK_REQUIRED'?'仅直退需复核后方盲区':'',r.cmd?.[0]<0?'本帧建议后退':'',r.sent?.[0]<0?'原记录下发后退':'',r.actual60?'实录规划 '+r.actual60:'',r.sdk60?'实录运控 '+r.sdk60:'',r.edge60?'已排除目标框边缘干扰':''].filter(Boolean).join(' · ')||'未触发退让';
+ctx.fillStyle=r.memory?'#889db3':'#ffac70';if($("occ").checked)for(let q of r.edges||[]){let [x,y]=xy(q);ctx.fillRect(x-5,y-5,10,10)}
+line(r.hint_route,'#f18ed2',6,[12,10]);line(r.trail,'#d8abfc',4,[7,6]);line(r.alternative,'#8bacff',6,[10,10]);line(r.route,'#54e0c0',8);
+if(r.route?.length)circle(r.route.at(-1),'#54e0c0',9)
+if(r.prediction){let [a,b]=xy(r.prediction);ctx.save();ctx.translate(a,b);ctx.rotate(.785);ctx.strokeStyle='white';ctx.lineWidth=3;ctx.strokeRect(-16,-16,32,32);ctx.restore()}
+circle(r.person,'#f1db66',13);
+ctx.fillStyle='#477da1';ctx.fillRect(540-.189*scale,664-.36*scale,.378*scale,.72*scale);
+ctx.lineWidth=3;ctx.strokeStyle='#cfe6f0';ctx.strokeRect(540-.21*scale,664-.4*scale,.42*scale,.8*scale);
+line([[-.14,0],[.21,0],[.1,.07],[.21,0],[.1,-.07]],'white',5)
+if($('occ').checked)for(let [i,j] of edge.tips||[])circle([i*.05,j*.05],'#ff87c5',6);
+$('index').textContent='第 '+r.seq+' 帧　'+Number(r.t||0).toFixed(1)+' s';$('jump').value=r.seq;$('mode').textContent=r.mode;
+$('explain').textContent=r.study==='LAST_FIX_ONLY'?'仍保留原目标。粉线按 '+r.hint_age+' 秒前的位置试算，不代表当前定位，不输出运动。':help[r.mode]||(r.mode.includes('GROUND')?'近场地面观测不足':'当前无可执行建议');
+$('speed').textContent=v[0].toFixed(3);$('turn').textContent=v[2].toFixed(3);
+$('ref').textContent=sim?'':(r.sent?'实录下发　'+r.sent[0].toFixed(2)+' m/s　'+r.sent[2].toFixed(3)+' rad/s':'该帧无实录运动指令');
+$('facts').textContent=[r.rear58?'退路 '+r.rear58.reason:'',r.rear58?.covered!=null?'后方地面 '+r.rear58.covered+'/'+(r.rear58.checked_cells??77):'',r.rear58?.span_m?'实走轨迹覆盖 '+(r.rear58.span_m*100).toFixed(1)+' cm':'',r.pass56_m?'最终复核 ≥ '+(r.pass56_m*100).toFixed(1)+' cm':'',r.width56_m?'整条路线 ≥ '+(100*r.width56_m).toFixed(1)+' cm':'',r.kept56?'已复核并保持绕行方向':'',r.resume55?.audit==='CAD_Z90_PROXY'?'按主投影近似复算 '+r.resume55.result:r.resume55?.audit==='MISSING_APPEARANCE'?'旧记录缺上身得分，保留暂停':'',r.relink54?'换号候选 '+r.relink54.old+' → '+r.relink54.candidate+' / '+r.relink54.result:'',r.selected53?'选中 ID '+r.selected53+' / '+r.state53:'',r.state_before&&r.state_before!==r.state53?'原状态 '+r.state_before:'',r.visual53?.source==='BOX_REPLAY'?'仅复算框连续性':'',r.retired_bulk?.length?'邻域清除残格 '+r.retired_bulk.length+' 个':'',r.result==='REUSED'?'复用已复核的路线':r.result||'',r.person?'人距机身中心 '+Math.hypot(...r.person).toFixed(2)+' m':'',r.cut_rejected?'已修正向内切弯的建议':'',r.expanded?'已搜索 '+r.expanded+' 个状态':'',r.unseen?'路线中心有 '+r.unseen+' 个未观测采样点':'',r.old?'旧版 '+r.old:''].filter(Boolean).join(' · ')||'无';
+}
+function stop(){clearTimeout(timer);timer=null;$('play').textContent='播放'}
+function show(i){$('bar').value=i;render()}
+function tick(){if(+$('bar').value>=rows.length-1){stop();return}show(+$('bar').value+1);timer=setTimeout(tick,100/parseFloat($('rate').value))}
+function load(){stop();let n=$('scene').value;rows=db[n];sim=!!rows[0].pose;$('early62').disabled=!rows.some(r=>r.early62);$('reverse62').disabled=!rows.some(r=>r.cmd?.[0]<0);$('afterwait').disabled=!rows.some(r=>r.rear58?.age_s>12&&r.turn61?.reason==='PIVOT'&&r.mode==='PIVOT');recorded=n.includes('本次实录');$('bar').max=rows.length-1;
+$('title').textContent=sim?'闭环运动学仿真':recorded?'本次运行 · 实录':'实机记录 · 逐帧重算';$('note').textContent=sim?'使用理想定位与已知障碍，执行的是模拟指令。':recorded?'同一画面叠加当前地面、历史地面和已对齐的旧图。':'使用旧版实测位姿，每帧独立复核，不改变实际轨迹。';
+$('limits').textContent=sim?'未模拟真实步态、传感器延迟和打滑。':recorded?'建议速度与实录下发分开显示。':'重算指令没有发给 AS2。按帧播放，非严格实时时间。';show(Math.max(0,rows.findIndex(r=>r.turn61||r.attempt60||r.seq===1270)))}
+for(let k of ['prior','walk','rear','floor','occ'])$(k).onchange=render;
+$('mark').onclick=()=>{stop();let j=rows.findIndex(r=>r.turn61||r.attempt60);if(j>=0)show(j)};
+$('early62').onclick=()=>{stop();let i=rows.findIndex(r=>r.early62);if(i>=0)show(i)};
+$('reverse62').onclick=()=>{stop();let starts=rows.map((r,i)=>r.cmd?.[0]<0 && !(rows[i-1]?.cmd?.[0]<0)?i:-1).filter(i=>i>=0);if(starts.length)show(starts.find(i=>i>+$('bar').value)??starts[0])};
+$('afterwait').onclick=()=>{stop();let i=rows.findIndex(r=>r.rear58?.age_s>12 && r.turn61?.reason==='PIVOT' && r.mode==='PIVOT');if(i>=0)show(i)};
+$('scene').onchange=load;$('play').onclick=()=>{if(timer)return stop();if(+$('bar').value===rows.length-1)show(0);$('play').textContent='暂停';tick()};$('bar').oninput=render;
+$('go').onclick=()=>{stop();let i=rows.findIndex(r=>r.seq>=+$('jump').value);show(i<0?rows.length-1:i)};
+$('next').onclick=()=>{stop();show(+$('bar').value+1)};$('prev').onclick=()=>{stop();show(+$('bar').value-1)};load()
+</script></html>

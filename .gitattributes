@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.zip binary
+*.whl binary
+*.npz binary
+*.jpg binary
