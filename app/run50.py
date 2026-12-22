@@ -44,7 +44,7 @@ def replay(path, out, gap, vmax, *, auto_search=False, search_step=False):
         odom = Odometry(z)
         h = json.loads(z.read("summary.json"))
         echoes = None
-        if h.get("leg_filter") and h["version"] == "R6.63" and "echo_cells63" not in h:
+        if h.get("leg_filter") and h["version"] == "R6.63" and not h.get("echo_cells63"):
             from echoes63 import EchoReview
             echoes = EchoReview()
         if h["version"] not in [

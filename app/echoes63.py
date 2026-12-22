@@ -125,15 +125,27 @@ class EchoReview:
             if not cells:
                 continue
             ref = g.get("plane42")
-            if (g.get("kind42") != "BRANCH" or g["sign"] != 1 or g.get("protect")
+            kind = g.get("kind42")
+            if (kind not in ("BRANCH", "BULK") or g["sign"] != 1 or g.get("protect")
                     or g.get("decision") != "CONFIRMED" or g.get("points", 0) < 400
-                    or not isinstance(ref, int) or not 0 <= ref < len(planes)
                     or abs(g["centre_mm"][1]) < 450):
                 veto |= cells
                 continue
-            plane = planes[ref]
-            if (plane["offset_mm"] < 450 or abs(plane["normal_xyz"][1]) < .85
-                    or any(j*plane["normal_xyz"][1] <= 0 for _, j in cells)):
+            if kind == "BRANCH":
+                if not isinstance(ref, int) or not 0 <= ref < len(planes):
+                    veto |= cells
+                    continue
+                plane = planes[ref]
+                side_ok = (plane["offset_mm"] >= 450 and abs(plane["normal_xyz"][1]) >= .85
+                           and all(j*plane["normal_xyz"][1] > 0 for _, j in cells))
+            else:
+                # No fitted face. Only a large lateral cloud with an independently
+                # occupied outer flank can contribute a body-fixed reflection.
+                cy = g["centre_mm"][1]
+                side_ok = (g["points"] >= 2000 and ref is None
+                           and all(j*cy > 0 for _, j in cells)
+                           and sum(j*cy > 0 and abs(j) >= 9 for _, j in g["cells"]) >= 2)
+            if not side_ok:
                 veto |= cells
                 continue
             for key in cells:
@@ -185,10 +197,16 @@ class EchoReview:
         for side in (-1, 1):
             same = points[:, 9]*side > 0
             # A narrow, lightly sampled extension near the sensor height.
-            if (not 12 <= same.sum() < 100 or ok[same].mean() < .8
-                    or (ok & same & ~extra).sum() < 10
-                    or np.ptp(points[same, 2]) > 55 or np.ptp(points[same, 4]) < 65):
+            fixed = same & ok & ~extra
+            if not 12 <= same.sum() < 100 or fixed.sum() < 10:
                 continue
+            # An unrelated higher return on the same side cannot invalidate
+            # evidence elsewhere. Any mixed cell itself stays occupied.
+            whole = (ok[same].mean() >= .8 and np.ptp(points[same, 2]) <= 55
+                     and np.ptp(points[same, 4]) >= 65)
+            patch = (np.ptp(points[fixed, 4]) >= 45 and np.ptp(points[fixed, 0]) >= 45
+                     and np.min(points[same, 2]) >= 55
+                     and np.isin(points[same, 10], (1,17)).all())
             for i, j in sorted(keys):
                 if j*side <= 0:
                     continue
@@ -199,6 +217,11 @@ class EchoReview:
                 if n_points > 12 and not repeat_density(points[at], past + distant, i, j):
                     continue
                 g = candidates[i,j]
+                if not whole or g["kind42"] == "BULK":
+                    if (not patch or extra[at].any() or abs(j) < 4 or abs(j) > 5
+                            or n_points > 12 or np.ptp(points[at, 2]) > 25
+                            or points[at, 7].min() < 300):
+                        continue
                 if extra[at].any():
                     linked = (same & ok & ~extra & (abs(points[:, 8]-i) <= 1)
                               & (abs(points[:, 9]-j) <= 2))
@@ -209,7 +232,10 @@ class EchoReview:
                     continue
                 if world.query(.05 * np.array([i,j]) @ R.T + pose[:2])[0] <= .08:
                     continue
-                g["cells"] = [cell for cell in g["cells"] if cell != [i,j]]
+                index = g["cells"].index([i,j])
+                g["cells"].pop(index)
+                if "cell_height_mm63" in g:
+                    g["cell_height_mm63"].pop(index)
                 g.setdefault("soft_cells", []).append([i,j])
                 g.setdefault("echo63", []).append([i,j])
                 removed.add((i,j))

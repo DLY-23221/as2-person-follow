@@ -220,6 +220,8 @@ class Target(Prior):
         lock.use_recent_reference()
         r["identity"] = {"candidates": [measures(lock, p) for p in people]}
         r["detector_count"] = view.n_detected
+        if view.n_detected == 1 and not people and getattr(view, "single_raw64", None):
+            r["single_raw64"] = view.single_raw64
         if view.overlap_review is not None:
             r["overlap_review"] = view.overlap_review
         candidate = None
@@ -279,7 +281,8 @@ class Target(Prior):
         if note["reason"] in ("LOW_ANCHOR", "LOW_COMBINED", "LOW_RECOVERY_SCORE"):
             note["reason"] = "LOW_RECENT"
         if r.get("identity_check") == "TARGET_OVERLAP" and p is not None:
-            from edge60 import resolve_small
+            from edge60 import resolve_small, measure_duplicate_masks
+            measure_duplicate_masks(r, getattr(view, "scene_masks39", ()))
             if resolve_small(r):
                 # Preserve continuity for the next frame, without updating the gallery.
                 self.last40 = sample40(r["task"], r["seq"], t, int(p.tid), r["box"])

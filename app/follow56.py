@@ -149,6 +149,8 @@ class Follow(Original):
             r["seek57"] = dict(phase=nav["mode"], state=r["state"])
         elif search is not None and hasattr(search, "inspect57") and not failure:
             action = search.inspect57(r, world, scene)
+        if action and action[0] == "CENTER" and (self.brake_test or nav["mode"] != "NO_FIX"):
+            action = None
         if "yaw44" in p:
             yaw = p.pop("yaw44")
             if (
@@ -382,6 +384,16 @@ class Follow(Original):
                 if self.identity_stuck_since is None:
                     self.identity_stuck_since = r["t_s"]
                 if r["t_s"] - self.identity_stuck_since < IDENTITY_HOLD_S:
+                    # A short same-track overlap is allowed to request ZERO only.
+                    link = (r.get("identity") or {}).get("trajectory40") or {}
+                    depth = r.get("people39") or {}
+                    if (r.get("identity_check") == "TARGET_OVERLAP"
+                            and link.get("used") and link.get("continuation")
+                            and link.get("track") == p["track"] and (link.get("iou") or 0) >= .65
+                            and depth and depth.get("reason") in (None, "NO_UNIQUE_TARGET")
+                            and not any(q["relation"] in ("FOREGROUND", "UNRESOLVED")
+                                        for q in depth.get("others", []))):
+                        p["overlap_hold63"] = True
                     return zero(p, "IDENTITY_REVIEW")
                 return self._identity_scan(r, p, scene, short)
             if nav["mode"] not in ("DRIVE", "PIVOT"):
@@ -418,7 +430,8 @@ class Follow(Original):
                 return zero(p, "RANGE_UNCERTAIN")
             # Use both controllers' speed bounds. Scale both components together
             # to retain the checked curvature, including the near-speed profile.
-            vmax = follow_speed(p["goal"], p["distance"], self.max_forward)
+            vmax = follow_speed(p["goal"], p["distance"], self.max_forward,
+                                nav.get("departing64", 0.))
             if offset:
                 vmax = min(vmax, NEAR_V_MPS, 0.52 * (p["distance"] - p["goal"]))
             elif p["distance"] >= 1.5:
@@ -563,11 +576,16 @@ class Follow(Original):
                 trail58=r["rear58"].copy() if hist58 else None,
                 detectors=r.get("detector_count"),
             )
+            if kind == "CENTER":
+                for name in ("cause", "initial_deg", "bearing_deg", "turned_rad"):
+                    p["proof57"][name] = r["seek57"][name]
             if kind == "BACKUP" and nav.get("retry_of63") is not None:
                 p["proof57"]["retry_of63"] = nav["retry_of63"]
             if kind == "BACKUP" and nav.get("lost_retreat63"):
                 p["proof57"]["lost_retreat63"] = True
                 p["proof57"]["lost_target63"] = r["identity"].get("prior_id")
+                if "weak_boxes63" in r:
+                    p["proof57"]["weak_boxes63"] = r["weak_boxes63"]
                 if "review_retreat_m63" in nav:
                     p["proof57"]["review_retreat_m63"] = nav["review_retreat_m63"]
                     if r["detector_count"] > 1:

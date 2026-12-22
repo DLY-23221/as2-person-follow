@@ -82,7 +82,9 @@ def relief(x, y, h, plane, segments, limit):
 
 
 def finite_local(p):
-    return np.isfinite(p).all(1) & (np.abs(p) < [2.61, 2.61, 1.60]).all(1)
+    # Keep the same float64 comparison limits. NaN and both infinities fail.
+    x, y, z = np.asarray(p, dtype=np.float64).T
+    return (np.abs(x) < 2.61) & (np.abs(y) < 2.61) & (np.abs(z) < 1.60)
 
 
 def finish(points, plane, num, segments, heights=None):

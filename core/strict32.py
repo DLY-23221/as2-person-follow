@@ -1,13 +1,15 @@
 """Common 100 x 10 obstacle map. Does not create or send motion commands."""
 
 import math
+import ctypes
+from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from evidence19 import Streaks, CONFIRM_FRAMES
 from path6 import N, MID, indices
-from geometry42 import basis, surfaces42, bounds42
+from geometry42 import basis, surfaces42, bounds42, near_bounds64
 
 MIN_POINTS = 100
 if CONFIRM_FRAMES != 10:
@@ -24,6 +26,36 @@ BODY_I, BODY_J = 8, 4
 # Sparse fringe cells from a broad plane-fit-failed cloud are reflections or
 # clutter and must not shrink the 0.42 m passage.
 BULK_MIN_VOTES = 4
+
+
+def _load_linkage():
+    lib = Path(__file__).resolve().parent.parent / "build/linkage64.so"
+    try:
+        if lib.stat().st_mtime_ns <= Path(__file__).with_name("linkage64.cpp").stat().st_mtime_ns:
+            return None
+        entry = ctypes.CDLL(str(lib)).labels64
+        array = np.ctypeslib.ndpointer(dtype=np.int32, flags=("C_CONTIGUOUS", "ALIGNED"))
+        entry.argtypes = [ctypes.c_int, ctypes.c_int, array, array, array, array]
+        entry.restype = ctypes.c_int
+        return entry
+    except (OSError, AttributeError):
+        return None
+
+
+_labels64 = _load_linkage()
+
+
+def _integer_labels(points, keys, inverse, counts):
+    if (_labels64 is None or points.dtype != np.int32 or len(points) < 100
+            or len(points) > 100000 or len(keys) > 11000 or points.shape[1] < 3
+            or DECIMATE_MM != 20 or LINK_MM != 40 or keys.min() < -2048 or keys.max() > 2048):
+        return None
+    ordered = np.ascontiguousarray(points[np.argsort(inverse, kind="stable"), :3])
+    labels = np.empty(len(keys), np.int32)
+    if _labels64(len(keys), len(points), np.ascontiguousarray(keys, np.int32),
+                 ordered, counts.cumsum(dtype=np.int32), labels):
+        return labels
+    return None
 
 
 def pair_components(size, pairs):
@@ -127,7 +159,15 @@ def components32(points, *, summary=None):
     first, inverse, counts = unique_xyz(key)
     keys = key[first]
     inverse = inverse.reshape(-1)
-    rep_label = voxel_labels(xyz, keys, first, inverse, counts)
+    rep_label = _integer_labels(points, keys, inverse, counts)
+    if rep_label is None:
+        rep_label = voxel_labels(xyz, keys, first, inverse, counts)
+    elif len(keys) > .65 * len(points) and 125 * int(counts @ counts) < 4000000:
+        # The sparse SciPy branch orders components by first point.
+        by_point = rep_label[inverse]
+        locations = np.full(int(by_point.max())+1, len(points))
+        np.minimum.at(locations, by_point, np.arange(len(points)))
+        rep_label = np.argsort(np.argsort(locations))[rep_label]
     label = rep_label[inverse]
     sizes = np.bincount(label)
     if summary is not None:
@@ -158,6 +198,14 @@ def pole42(g):
     span_x = float(np.ptp(g[:, 0]))
     span_y = float(np.ptp(g[:, 1]))
     return rise >= 300.0 and max(span_x, span_y) <= 350.0
+
+
+def _unmodeled(by_kind, group):
+    high = group[group[:, 3] >= LOW_CLUTTER_MM]
+    if len(high) < MIN_POINTS:
+        by_kind["CLUTTER"].append((group, None))
+    else:
+        by_kind["POLE" if pole42(high) else "BULK"].append((high, None))
 
 
 class PatchHistory:
@@ -222,16 +270,21 @@ class PatchHistory:
 
 
 class Strict32:
-    def __init__(self, *, filter_body=False):
+    native64 = _labels64 is not None
+
+    def __init__(self, *, filter_body=False, corner_review=False):
+        self.corner_review = corner_review
         self.filter_body = filter_body
         self.reset()
 
     def reset(self):
         self.tracks = {key: Streaks() for key in ("BULK", "WALL", "POLE", "BRANCH", "DROP", "CLUTTER")}
+        self.tracks["EDGE"] = Streaks()
+        self.views64 = None
         self.ns = None
         self.patches = PatchHistory()
 
-    def scan(self, points, seq, t, ns, twist, plane=None):
+    def scan(self, points, seq, t, ns, twist, plane=None, *, rays=None, pose=None):
         """Each row = x,y,z,relative height (mm), sign (+1 or -1)."""
         p = np.asarray(points)
         if (
@@ -271,31 +324,62 @@ class Strict32:
         stat = note["geometry42"] = dict(
             planes=[], corners=0, small_branches=0, small_points=0, max_small=0, fragments=[], branch_groups=0
         )
+        stat["method63"] = "HOUGH_TLS"
+        main = p
+        if self.corner_review:
+            from corner63 import review
+            from range64 import segment, EdgeViews
+            if rays is not None and pose is not None:
+                if self.views64 is None:
+                    self.views64 = EdgeViews()
+                edge, stats = segment(p,rays,history=(self.views64,seq,t,pose))
+            else:
+                self.views64 = None
+                edge, stats = segment(p,rays)
+            if rays is not None:
+                p = np.column_stack((p,np.arange(len(p),dtype=np.int32)))
+            main = p[~edge]
+            edge_points = p[edge]
+            note["range64"] = stats
+            stat["review63"] = dict(outside=0, paired=stats.get("paired",0))
+        pairs = []
         frame = basis(plane)
         by_kind = {k: [] for k in self.tracks}
         for sign in (1, -1):
-            for g in components32(p[p[:, 4] == sign], summary=note):
-                faces, residual = surfaces42(g, frame) if sign == 1 else ([], g)
+            for g in components32(main[main[:, 4] == sign], summary=note):
+                faces, residual = surfaces42(g, frame, review=self.corner_review) if sign == 1 else ([], g)
+                if self.corner_review and len(faces) == 2:
+                    faces, residual, record = review(faces, residual, frame)
+                    for key, value in record.items():
+                        stat["review63"][key] += value
                 if not faces:
                     if sign < 0:
                         by_kind["DROP"].append((g, None))
                         continue
-                    high = g[g[:, 3] >= LOW_CLUTTER_MM]
-                    if len(high) < MIN_POINTS:
-                        by_kind["CLUTTER"].append((g, None))
-                        continue
-                    if pole42(high):
-                        by_kind["POLE"].append((high, None))
-                    else:
-                        by_kind["BULK"].append((high, None))
+                    _unmodeled(by_kind, g)
                     continue
                 ref = len(stat["planes"])
-                stat["corners"] += int(len(faces) == 2)
+                if len(faces) == 2:
+                    pairs.append((ref, ref+1))
+                    stat["corners"] += 1
                 if faces[0][1].get("vertical_retry63"):
                     stat["corner_retry63"] = stat.get("corner_retry63", 0) + 1
                 for wall, model in faces:
                     by_kind["WALL"].append((wall, len(stat["planes"])))
                     stat["planes"].append(model)
+                cut = faces[0][1].get("layer_cut_mm63")
+                if cut is not None:
+                    stat["layer_corners63"] = stat.get("layer_corners63", 0) + 1
+                    # A few bridging returns must not turn an independent
+                    # object into a wall branch and reset its confirmation.
+                    same = (residual[:,3] < cut) == (faces[0][1]["layer_side63"] == "LOWER")
+                    fragments = []
+                    for other in components32(residual[~same]):
+                        if len(other) >= MIN_POINTS:
+                            _unmodeled(by_kind, other)
+                        else:
+                            fragments.append(other)
+                    residual = np.concatenate([residual[same], *fragments])
                 # Rebuild connectivity without any wall point. No branch can
                 # borrow wall support or its history, even if it touches it.
                 for branch in components32(residual):
@@ -317,6 +401,21 @@ class Strict32:
                         continue
                     by_kind["BRANCH"].append((branch, ref))
                     stat["branch_groups"] += 1
+        if self.corner_review:
+            # A detached patch has its own connected components and streaks.
+            # Do not let it inherit or renew another group's confirmation.
+            if len(edge_points):
+                from range64 import edge_groups
+                for part in edge_groups(edge_points, rays, MIN_POINTS):
+                    by_kind["EDGE"].append((part, None))
+            self.edge_points64 = edge_points[:,:5]
+            self.edge_mask64 = edge
+            stats["edge_points"] = len(edge_points)
+            stats["edge_groups"] = len(by_kind["EDGE"])
+            if len(edge_points):
+                xy = np.column_stack(indices(edge_points[:,0]/1000.,edge_points[:,1]/1000.))
+                key = np.unique(xy[:,0]*N+xy[:,1])
+                stats["edge_cells"] = (np.column_stack((key//N,key%N))-MID).tolist()
         stat["fragments"] = sorted(stat["fragments"], key=lambda g: -g["points"])[:16]
         for kind, tracker in self.tracks.items():
             sign = -1 if kind == "DROP" else 1
@@ -324,7 +423,14 @@ class Strict32:
             groups = by_kind[kind]
             centres = [np.median(g[:, [0, 1, 3]], axis=0) for g, _ in groups]
             # Update empty tracks as well. A missed scan cancels a streak.
-            counts = tracker.update(centres, seq, t, twist)
+            keys = centres
+            if kind == "WALL":
+                keys = []
+                for centre, (_, ref) in zip(centres, groups):
+                    key = centre.copy()
+                    key[:2] = stat["planes"][ref].get("anchor_xy_mm63", centre[:2])
+                    keys.append(key)
+            counts = tracker.update(keys, seq, t, twist)
             for (g, ref), centre, count in zip(groups, centres, counts):
                 raw_ij = np.column_stack(indices(g[:, 0] / 1000.0, g[:, 1] / 1000.0))
                 if raw_ij.min() < 0 or raw_ij.max() >= N:
@@ -335,8 +441,6 @@ class Strict32:
                 body = (abs(ij[:, 0] - MID) <= BODY_I) & (abs(ij[:, 1] - MID) <= BODY_J)
                 ok = len(g) >= MIN_POINTS and count >= CONFIRM_FRAMES
                 local = ij - MID
-                if kind in ("WALL", "POLE", "BRANCH", "BULK"):
-                    self.patches.observe(local)
                 promote = np.ones(len(ij), bool)
                 if kind == "BULK":
                     # Self-returns inside the body region and sparse fringe cells
@@ -346,6 +450,11 @@ class Strict32:
                     votes = np.bincount(inv.ravel(), minlength=len(ij))
                     solid = votes >= BULK_MIN_VOTES
                     promote = ~body & solid if self.filter_body else solid
+                if kind in ("WALL", "POLE", "BRANCH", "BULK"):
+                    # In review mode a subthreshold BULK cell cannot vouch
+                    # for a later protrusion. Count before the temporal test
+                    # so a genuine new tip can still establish a history.
+                    self.patches.observe(local[promote] if self.corner_review else local)
                 fringe = []
                 if ok and kind in ("BULK", "BRANCH"):
                     isolated = self.patches.fringe(local, inv.ravel(), g, promote)
@@ -365,6 +474,12 @@ class Strict32:
                     plane42=ref,
                     decision="CONFIRMED" if ok else "PENDING",
                 )
+                if kind in ("BRANCH", "BULK", "EDGE"):
+                    # The centre of a large component is not the height of its
+                    # protruding edge. Match only heights observed in each cell.
+                    bins = inv.ravel()
+                    height = np.bincount(bins, weights=g[:, 3]) / np.bincount(bins)
+                    row["cell_height_mm63"] = np.rint(height[promote]).astype(int).tolist()
                 # Diagnostic only. Never make a small cell an independent obstacle.
                 if ok and body.any():
                     votes = np.bincount(inv.ravel(), minlength=len(ij))
@@ -376,6 +491,10 @@ class Strict32:
                     row["soft_cells"] = soft_cells
                 if fringe:
                     row["fringe63"] = fringe
+                if ok and self.corner_review and kind in ("BRANCH","BULK"):
+                    fine = near_bounds64(g,local,inv.ravel(),promote)
+                    if fine:
+                        row["near_bounds64"] = fine
                 if ok and kind == "WALL":
                     row["bounds42"] = bounds42(
                         g, ij - MID, inv.reshape(-1), stat["planes"][ref]["normal_xyz"]
@@ -387,9 +506,16 @@ class Strict32:
                     mask[tuple(ij_hard.T)] = True
                 else:
                     note["pending"].extend([i, j, count] for i, j in cells)
+        confirmed_walls = {r["plane42"] for r in note["clusters"]
+                           if r["kind42"] == "WALL" and r["decision"] == "CONFIRMED"}
+        stat["confirmed_corners63"] = sum(i in confirmed_walls and j in confirmed_walls
+                                           for i,j in pairs)
         self.patches.finish()
         occupied = up | down
         note["confirmed"] = (np.argwhere(occupied) - MID).tolist()
+        if self.corner_review:
+            hard = set(map(tuple, note["confirmed"]))
+            stats["EDGE_UNCERTAIN"] = [c for c in stats.get("edge_cells", ()) if tuple(c) not in hard]
         note["bulk"] = [
             list(k)
             for c in note["clusters"]
@@ -409,7 +535,13 @@ class Strict32:
         return occupied, down, note
 
     def observe(self, world, points, seq, t, ns):
-        occ, down, note = self.scan(points, seq, t, ns, world.twist, world.diag.get("plane"))
+        occ, down, note = self.scan(points, seq, t, ns, world.twist, world.diag.get("plane"),
+                                   rays=getattr(world, "scan64", None),
+                                   pose=world.diag.get("odom30") if world.diag.get("registered") else None)
+        if self.corner_review:
+            world.edge_points64 = self.edge_points64
+            world.edge_mask64 = self.edge_mask64
+            world.points64 = points
         world.occupied = occ
         world.down = down
         world.weak = np.zeros_like(occ)

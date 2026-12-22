@@ -28,13 +28,15 @@ def forward_cap(goal, distance):
     return min(0.90, max(0.30, math.floor(speed * 1000) / 1000))
 
 
-def follow_speed(goal, distance, maximum):
+def follow_speed(goal, distance, maximum, departing=0.):
     """Continuous range demand inside the selected speed and braking bounds."""
     gap = max(0., distance - goal)
     near = min(NEAR_V_MPS, .4 * gap)
     ramp = max(0., distance - max(1.50, goal + .40))
     # At 3 m the default following gap permits the selected cruise speed.
     target = near + (maximum - NEAR_V_MPS) * min(1., ramp / 1.50)
+    # Fade out speed matching near the gap. The braking envelope still wins.
+    target += .60 * max(0., departing) * min(1., ramp / .50)
     return min(maximum, forward_cap(goal, distance), round(target, 6))
 
 

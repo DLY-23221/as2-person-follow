@@ -8,7 +8,7 @@ from path6 import TL32, ROT32, MID, N, CELL
 from route611 import ProfileEcho
 
 
-def decode(raw, stamp):
+def decode(raw, stamp, *, channels=None):
     ns, h, w, step, row, be, offs, data, fields = unpack(raw, with_fields=True)
     if ns != stamp:
         raise ValueError("STAMP_MISMATCH")
@@ -18,7 +18,8 @@ def decode(raw, stamp):
             (h, w), dtype=(">" if be else "<") + kind, buffer=data, offset=off, strides=(row, step)
         ).reshape(-1)
 
-    base = np.column_stack([col(o, "f4") for o in offs]).astype("f", copy=False) @ ROT32 + TL32
+    xyz = np.column_stack([col(o, "f4") for o in offs]).astype("f", copy=False)
+    base = xyz @ ROT32 + TL32
     tag = next((name for name in ("timestamp", "time", "t", "offset_time") if name in fields), None)
     note = {"field": tag, "points": len(base)}
     if tag is None:
@@ -45,6 +46,15 @@ def decode(raw, stamp):
     if len(units) != 1:
         return base, None, dict(note, status="TIME_SPAN_UNKNOWN")
     unit, m = units[0]
+    if channels is not None:
+        channels.update(laser_xyz=xyz, timestamp=times)
+        for name, code, fmt in (("ring",4,"u2"), ("intensity",7,"f4")):
+            off, kind, count = fields.get(name, (-1,0,0))
+            end = off + np.dtype(fmt).itemsize
+            if (kind == code and count == 1 and 0 <= off < end <= step
+                    and not any(off < o+4 and o < end for o in offs)
+                    and not (off < offset+np.dtype(dtype).itemsize and offset < end)):
+                channels[name] = col(off,fmt)
     delta = (times - hi) * m
     if len(np.unique(delta[:: max(1, len(delta) // 400)])) < 8 and len(np.unique(delta)) < 8:
         return base, None, dict(note, status="TIME_COARSE")
@@ -193,11 +203,14 @@ class Timeline:
         return idx, interp(self.angles), interp(self.pos)
 
 
-def deskew(points, times, line, end):
+def deskew(points, times, line, end, *, rays=None):
     idx, angles, positions = line.sample(end, times)
     rot = rotation(angles)
     rr = rot[0].T @ rot
     tr = (positions - positions[0]) @ rot[0]
+    if rays is not None:
+        # Same relative transform and time index as each deskewed endpoint.
+        rays["origin"] = (rr @ TL32 + tr).astype("f")[idx]
     out = np.einsum("nij,nj->ni", rr.astype("f")[idx], points) + tr.astype("f")[idx]
     pose = np.r_[positions[0, :2], angles[0, 2]]
     return out, pose, angles[0]

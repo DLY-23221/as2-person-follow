@@ -9,6 +9,10 @@ fi
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
 export OPENVINO_TELEMETRY_OPTOUT=1 YOLO_OFFLINE=true YOLO_AUTOINSTALL=False
 case "${1:-}" in
+    --preview|--live|--check|--bench|--replay|--simulate)
+        bash scripts/build_linkage.sh || echo '点云加速模块编译失败，使用原有 SciPy 聚类。' >&2 ;;
+esac
+case "${1:-}" in
     --model-check)
         "$py" scripts/weights.py --check-only
         exec "$py" scripts/check_models.py ;;

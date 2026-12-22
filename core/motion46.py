@@ -15,10 +15,13 @@ class Pace:
         self.samples = deque(maxlen=6)
 
     def apply(self, r, p, world):
+        r.pop("motion46", None)
         pose = world.diag.get("odom30") if world else None
+        tile = (r.get("path") or {}).get("map47") or {}
         if not (
             p["valid"]
             and p["cmd"][0] > 0
+            and not tile.get("reset") and not r.get("review63")
             and pose is not None
             and len(pose) == 3
             and all(type(v) in (float, int) and isfinite(v) for v in (*pose, r.get("x_m"), r.get("y_m")))
@@ -28,7 +31,7 @@ class Pace:
         x, y, a = pose
         u, v = r["x_m"], r["y_m"]
         c, s = cos(a), sin(a)
-        key = p["task"], p["track"]
+        key = p["task"], p["track"], tile.get("epoch")
         t = r["t_s"]
         if self.samples:
             k, n, t0, _, _ = self.samples[-1]
@@ -38,8 +41,11 @@ class Pace:
         if len(self.samples) < 4:
             return
         # Theil-Sen estimate from measured points. Discard adjacent pairs for stride noise.
+        # Project absolute walking velocity onto the current robot-to-person ray.
+        length = max(1e-6, hypot(u, v))
+        dx, dy = (c*u - s*v)/length, (s*u + c*v)/length
         speeds = [
-            ((b[3] - a[3]) * c + (b[4] - a[4]) * s) / (b[2] - a[2])
+            ((b[3] - a[3]) * dx + (b[4] - a[4]) * dy) / (b[2] - a[2])
             for i, a in enumerate(self.samples)
             for b in list(self.samples)[i + 2 :]
         ]
@@ -56,6 +62,7 @@ class Pace:
         p["cmd"][0] = round(proposed, 6)
         r["motion46"] = dict(
             v_target=round(vel, 4),
+            departing64=round(max(0., ff - .04), 4),
             mad=round(mad, 4),
             base=vx,
             requested=p["cmd"][0],

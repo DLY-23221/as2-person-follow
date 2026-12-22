@@ -137,12 +137,18 @@ class Perception:
 
     def prepare(self, buf, stamp, seq, tc=None):
         t0 = time.monotonic()
-        raw, dt, info = decode(buf, stamp)
+        channels = {} if (self.strict32.corner_review or getattr(self,"capture_walls63",False)) else None
+        raw, dt, info = decode(buf, stamp, channels=channels)
         if dt is None:
             raise ValueError(info["status"])
-        good = np.isfinite(raw).all(axis=1)
+        good = np.isfinite(raw[:,0]) & np.isfinite(raw[:,1]) & np.isfinite(raw[:,2])
         if not good.all():
             raw, dt = raw[good], dt[good]
+        if channels is not None:
+            if not good.all():
+                channels = {k: v[good] for k,v in channels.items()}
+                channels["original_index"] = np.flatnonzero(good)
+            info["channels64"] = channels
         if len(raw) < 80:
             raise ValueError("EMPTY_SCAN")
         prep = static_scan(raw, self.bank)
@@ -177,6 +183,8 @@ class Perception:
             if len(self.startup) < 10:
                 raise ValueError("WAIT_STILL_REF")
             self.anchor = tuple(np.median([q[i] for q in self.startup], axis=0) for i in (1, 2))
+        channels = info.get("channels64")
+        rays = {} if channels is not None else None
         ground, occ, down, weak, d, _ = process(
             raw,
             dt,
@@ -190,7 +198,7 @@ class Perception:
             audit18="rgb",
             prepared=prepared,
             joint_mask=limb if self.filter_legs else None,
-            collect32=True,
+            collect32=True, rays=rays,
         )
         d["joint29"] = dict(jnote, applied=bool(self.filter_legs and limb is not None))
         if not d["registered"]:
@@ -210,8 +218,20 @@ class Perception:
         d["odom30"] = [*f["position"][:2], f["heading"]]
         env = Map(ground, occ, twist, d, weak, down, d.pop("_rgb18", None))
         cluster_start = time.perf_counter()
+        points32 = d.pop("_points32")
+        if rays is not None:
+            src = rays["source"]
+            for name in ("laser_xyz", "timestamp", "ring", "intensity"):
+                if name in channels:
+                    rays[name] = channels[name][src]
+            if "original_index" in channels:
+                rays["source"] = channels["original_index"][src]
+            env.scan64 = rays
+        if getattr(self, "capture_walls63", False):
+            env.wall_input63 = points32
+            env.raw_cdr64 = np.frombuffer(buf, dtype=np.uint8)
         env = build33(
-            env, d.pop("_points32"), self.strict32, self.evidence, self.bank, seq, tc, int(stamp)
+            env, points32, self.strict32, self.evidence, self.bank, seq, tc, int(stamp)
         )
         support_start = time.perf_counter()
         d["cluster_ms63"] = round((support_start - cluster_start) * 1000, 3)

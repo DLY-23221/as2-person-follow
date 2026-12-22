@@ -67,13 +67,49 @@ def peripheral_boxes63(raw, tid, count):
     return True
 
 
+def weak_search_boxes(raw, count):
+    """Small, low-confidence detections can never authorize forward travel."""
+    if type(count) is not int or not 1 <= count <= 6 or not isinstance(raw, list) or len(raw) != count:
+        return False
+    for d in raw:
+        b = d.get("box") if isinstance(d, dict) else None
+        if (not isinstance(b, list) or len(b) != 4 or not all(map(number, b))
+                or not number(d.get("confidence")) or not 0 < d["confidence"] < TARGET_CONF
+                or not (0 <= b[0] < b[2] <= 1920 and 0 <= b[1] < b[3] <= 1080)
+                or b[2]-b[0] > 160 or b[3]-b[1] > 160):
+            return False
+    return True
+
+
+def tiny_other64(candidate, target):
+    """Evidence for continuing a locked search retreat only."""
+    if not isinstance(candidate, dict):
+        return False
+    b = candidate.get("box")
+    return (type(candidate.get("id")) is int and candidate["id"] > 0 and candidate["id"] != target
+            and candidate.get("gate") in ("SHORT_BOX", "ELIGIBLE")
+            and number(candidate.get("confidence")) and 0 < candidate["confidence"] <= 1
+            and number(candidate.get("recent_cos")) and -1.001 <= candidate["recent_cos"] <= .20
+            and isinstance(b, list) and len(b) == 4 and all(map(number, b))
+            and 0 <= b[0] < b[2] <= 1920 and 540 <= b[1] < b[3] <= 1080
+            and b[2]-b[0] <= 100 and b[3]-b[1] < 90)
+
+
+def center_command(initial, bearing, turned):
+    if (not all(number(v) for v in (initial, bearing, turned))
+            or not 35 <= abs(initial) <= 65 or not 35 <= abs(bearing) <= 65
+            or initial * bearing <= 0 or abs(turned) >= math.radians(abs(initial))):
+        return None
+    return [0., 0., math.copysign(.20, bearing)]
+
+
 def checked57(p, auto_search):
     q = p.get("proof57")
     mode = p.get("action57")
     cmd = p.get("cmd")
     if not (
         isinstance(q, dict)
-        and mode in ("SCAN", "ALIGN", "VIEWPOINT", "BACKUP", "SIDESTEP", "BYPASS")
+        and mode in ("SCAN", "CENTER", "ALIGN", "VIEWPOINT", "BACKUP", "SIDESTEP", "BYPASS")
         and p.get("valid") is True
         and p.get("why") == mode + "57"
         and p.get("route") == "CHECKED57"
@@ -125,6 +161,11 @@ def checked57(p, auto_search):
                 or p["track"] not in (None, carry["target"])
                 or q.get("detectors") not in (0, 1)):
             return False
+        if "other64" in carry and not (
+                q.get("state") == "LOST" and q["detectors"] == 1
+                and carry["owner"] is None and p["track"] is None
+                and tiny_other64(carry["other64"], carry["target"])):
+            return False
         if q.get("state") == "TRACK":
             if p["track"] != carry["target"] or q.get("identity") not in ("SINGLE", "DISTINCT"):
                 return False
@@ -132,6 +173,8 @@ def checked57(p, auto_search):
             return False
     elif lost_reverse:
         empty = q.get("state") == "LOST" and q.get("detectors") == 0
+        weak = (q.get("state") == "LOST" and type(q.get("lost_target63")) is int
+                and weak_search_boxes(q.get("weak_boxes63"), q.get("detectors")))
         single = q.get("detectors") == 1 and "review_boxes63" not in q
         review = (q.get("state") == "REVIEW"
                   and type(q.get("lost_target63")) is int and number(q.get("review_retreat_m63"))
@@ -141,7 +184,7 @@ def checked57(p, auto_search):
                        and peripheral_boxes63(q.get("review_boxes63"), q["lost_target63"],
                                               q.get("detectors")))))
         if not (auto_search and q.get("identity") == q.get("state")
-                and (empty or review) and isinstance(q.get("trail58"), dict)):
+                and (empty or weak or review) and isinstance(q.get("trail58"), dict)):
             return False
         # A tracking leg keeps its original owner while the same person is
         # under review. A new search leg must always start without a track.
@@ -177,6 +220,12 @@ def checked57(p, auto_search):
                 and type(q.get("leg_seq")) is int and 0 < q["leg_seq"] < p["seq"]
                 and number(q.get("remaining")) and 0 < q["remaining"] <= BYPASS_LIMIT
                 and q.get("trail58") is None)
+    if mode == "CENTER":
+        return bool(auto_search and p["reach"] == 0 and q.get("identity") == "SINGLE"
+                    and q.get("detectors") == 1
+                    and q.get("cause") in ("SPARSE", "LOW_COVERAGE", "TARGET_EDGE")
+                    and cmd == center_command(q.get("initial_deg"), q.get("bearing_deg"),
+                                              q.get("turned_rad")))
     if mode == "SCAN":
         speeds = (0.14, 0.18, 0.20, 0.22, LOST_SCAN_W) if q["state"] == "LOST" else (0.18, 0.20, 0.22)
         return cmd[0] == p["reach"] == 0 and abs(cmd[2]) in speeds

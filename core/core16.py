@@ -265,6 +265,7 @@ def process(
     prepared=None,
     joint_mask=None,
     collect32=False,
+    rays=None,
     positive_min=POSITIVE_MIN,
 ):
     if (
@@ -278,7 +279,7 @@ def process(
         raise ValueError("INVALID_TIMING")
     if not 0.05 <= limit <= 0.100001:
         raise ValueError("INVALID_RELIEF")
-    good = np.isfinite(raw).all(axis=1)
+    good = np.isfinite(raw[:,0]) & np.isfinite(raw[:,1]) & np.isfinite(raw[:,2])
     if not good.all():
         raw, dt = raw[good], dt[good]
         prepared = None
@@ -291,8 +292,12 @@ def process(
     if not len(ids):
         raise ValueError("EMPTY_ENVIRONMENT")
     # This is the ONLY motion compensation call. No self points can reach this line.
-    corr, _, angle = deskew(raw[ids], dt[ids], line, row["t"])
-    valid = finite_local(corr) & finite_local(raw[ids])
+    measured = raw[ids]
+    if rays is None:
+        corr, _, angle = deskew(measured, dt[ids], line, row["t"])
+    else:
+        corr, _, angle = deskew(measured, dt[ids], line, row["t"], rays=rays)
+    valid = finite_local(corr) & finite_local(measured)
     env = corr[valid]
     src = ids[valid]
     fit = floor_plane(*env.T)
@@ -360,6 +365,9 @@ def process(
         upper=bins(i,j,high47)>0
         diag["_place47"]=np.argwhere(lower & (box(upper.astype(np.uint8))>0))-MID
         use32 = (pos & ordinary) | neg
+        if rays is not None:
+            rays.update(origin=rays["origin"][valid][use32], source=src[use32],
+                        protected=protected[use32])
         diag["_points32"] = np.column_stack(
             (np.rint(1000 * env[use32]), np.rint(1000 * h[use32]), np.where(pos[use32], 1, -1))
         ).astype(np.int32)

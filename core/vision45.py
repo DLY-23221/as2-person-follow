@@ -122,15 +122,20 @@ class Vision45(Vision):
             if x2 <= x1 or y2 <= y1:
                 raise ValueError("Empty person box")
             boxes.append((x1, y1, x2, y2))
+        # Never lend the same cached appearance to two current detections.
+        reuse = {}
+        if not do_encode:
+            for i, box in enumerate(boxes):
+                matches = [j for j, prev in enumerate(prev_boxes) if box_iou(box, prev) >= .5]
+                for j in matches:
+                    reuse[j] = i if j not in reuse and len(matches) == 1 else None
+        cached = {i: j for j, i in reuse.items() if i is not None}
+        for i, (x1, y1, x2, y2) in enumerate(boxes):
             features[i, 0] = i
-            if do_encode:
-                features[i, 1:] = self.encoder(bgr[y1:y2, x1:x2])
+            if i in cached:
+                features[i, 1:] = prev_feat[cached[i]]
             else:
-                j = max(range(len(prev_boxes)), key=lambda k: box_iou(boxes[-1], prev_boxes[k]))
-                if box_iou(boxes[-1], prev_boxes[j]) >= 0.5:
-                    features[i, 1:] = prev_feat[j]
-                else:
-                    features[i, 1:] = self.encoder(bgr[y1:y2, x1:x2])
+                features[i, 1:] = self.encoder(bgr[y1:y2, x1:x2])
         self.last_reid_ms = round(1000 * (time.perf_counter() - t_reid), 3)
         self._reid_frame = frame_no + 1
         if do_encode:
@@ -138,6 +143,8 @@ class Vision45(Vision):
             self._prev_feat = features[:, 1:].copy()
         self.scene_masks39 = tuple(masks) if len(masks) > 1 else ()
         self.overlap_review = observe(boxes, dets.conf, features[:, 1:], masks)
+        self.single_raw64 = (dict(box=list(boxes[0]), confidence=float(dets.conf[0]))
+                             if len(boxes) == 1 else None)
         self.scene_features = features[:, 1:].copy() if self.overlap_review else None
         # Advance the tracker on empty frames too, so lost tracks actually age out.
         t_mot = time.perf_counter()

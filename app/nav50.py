@@ -37,6 +37,14 @@ from tune63 import MOVE_INTERVAL_S, YAW_ACCEL, WIDE_DETOUR_YAW_ACCEL
 from limits6 import horizon46
 
 
+def gentler_turn(requested, previous, clear):
+    """Only continue a shallower turn in the same direction on the current scan."""
+    if (previous * requested > 0 and .001 <= abs(previous) < abs(requested)
+            and clear(previous)):
+        return previous
+    return 0.
+
+
 def rollout(s, v, w, probe=0.0):
     poses = trajectory((v, 0, w), travel=probe)[0]
     poses[:, :2] = poses[:, :2] @ rot(s.yaw).T
@@ -132,7 +140,7 @@ class Local:
 
     def decide(
         self, s, p, t, person, v, history, twist, *,
-        applied_forward=None, try_pivot=None, check_rear=None, seq=None,
+        applied_forward=None, try_pivot=None, check_rear=None, seq=None, departing=0.,
     ):
         o = dict(
             mode="HOLD",
@@ -535,7 +543,10 @@ class Local:
             head = initial
         o["heading_error"] = round(head, 3)
         closing = max(0.0, gap - self.gap - 0.035)
-        range_limit = follow_speed(self.gap, gap, self.vmax)
+        if not direct or flank or getattr(s, "approaching63", False) or abs(head) > .14:
+            departing = 0.
+        o["departing64"] = departing
+        range_limit = follow_speed(self.gap, gap, self.vmax, departing)
         o["range_cap63"] = range_limit
         limit = range_limit
         if abs(head) > 0.14:
@@ -604,8 +615,16 @@ class Local:
             reach = min(0.72, arc[-1], max(0.0, gap - self.gap))
             if reach > 0.23 and sweep(s, rollout(s, speed, turn, reach)) != "CLEAR":
                 o["cut_rejected"] = round(float(turn), 4)
-                turn = 0.0
-                if sweep(s, rollout(s, speed, 0.0, reach)) != "CLEAR":
+                # A new acceleration into a blocked arc must not repeatedly
+                # reset the steering ramp. Only retest the prior tangent
+                # during actual forward travel, never after a stop or pivot.
+                previous = (self.prev[1] if applied_forward is not None and applied_forward > 0
+                            and self.prev[0] > 0 else 0.)
+                turn = gentler_turn(turn, previous, lambda w:
+                                    sweep(s, rollout(s, speed, w, reach)) == "CLEAR")
+                if turn:
+                    o["gentler_turn64"] = round(float(turn), 4)
+                elif sweep(s, rollout(s, speed, 0.0, reach)) != "CLEAR":
                     # Choose a pivot along the planned initial rotation or steer away from a side wall.
                     near = s.relative(s.hits)
                     flank = near[
@@ -790,6 +809,7 @@ class Navigator:
         self.side63 = SideStep()
         self.trail58 = Trail()
         self.anchor60 = None
+        self.wait_vision64 = None
         self.pause60 = None
         self.obs = Observations()
         self.study = OcclusionStudy(self.config)
@@ -914,6 +934,7 @@ class Navigator:
             guard=warning * D @ rot(p[2]).T + p[:2],
             occupied=occupied * D @ rot(p[2]).T + p[:2],
             observed_body=world.floor if world is not None else None,
+            ray_world=world if d.get("evidence19",{}).get("range64") else None,
         )
         from maps57 import integrate
 
@@ -964,6 +985,23 @@ class Navigator:
                            and search.can_retreat(r))
         carry = (self.trail58.continuation(r, self.local.back, lost_escape)
                  if self.local.spent60 is not None else None)
+        back = self.local.back
+        search_leg = (back and back.trigger == "LOST_FRONT_BLOCKED"
+                      and self.anchor60 and self.anchor60[0] == binding
+                      and self.trail58.approved and self.trail58.approved[0] == (*binding, back.seq)
+                      and getattr(search, "retreat_context64", None) and search.retreat_context64(r)
+                      and r.get("state") == r.get("identity_check") == "LOST"
+                      and r.get("status") == "NO_TARGET" and r.get("target_id") is None
+                      and r["identity"].get("prior_id") == search.ref[0] == self.trail58.approved[1])
+        if carry and "other64" in carry and not search_leg:
+            carry = None
+        # Retain the original endpoint briefly on missing visual evidence.
+        # This grants no motion and prevents SCAN from taking over mid-leg.
+        if search_leg and not lost_escape and not carry and r.get("detector_count"):
+            if self.wait_vision64 is None or self.wait_vision64[0] != back.seq:
+                self.wait_vision64 = back.seq, r["t_s"]
+        else:
+            self.wait_vision64 = None
         if carry is not None:
             s.retreat_owner63 = carry["owner"]
             binding = (binding[0], carry["owner"], binding[2])
@@ -1020,6 +1058,12 @@ class Navigator:
                     o["review_retreat_m63"] = r["visual53"]["measured_m"]
                     o["review_owner63"] = binding[1]
                 o["front_m63"] = round(float(near[:, 0].min()), 3) if len(near) else None
+        elif (self.wait_vision64 and self.local.back is back
+              and 0 <= r["t_s"] - self.wait_vision64[1] <= .40
+              and 0 <= r["t_s"] - back[3] <= 5.5):
+            self.local.prev[:] = 0.
+            o = dict(mode="BACKUP_WAIT_VISION", cmd=[0., 0., 0.], lost_retreat63=True,
+                     leg_seq=back.seq, attempt60=dict(trigger=back.trigger, phase="WAIT_VISION"))
         elif state is None:
             self.local.cancel()
             o = dict(
@@ -1069,6 +1113,7 @@ class Navigator:
                 d["twist"],
                 applied_forward=r.get("applied57"),
                 try_pivot=try_pivot,
+                departing=(r.get("motion46") or {}).get("departing64", 0.),
                 check_rear=check_rear if s.live60 else None,
                 seq=r["seq"],
             )

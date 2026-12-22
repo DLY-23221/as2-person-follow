@@ -44,9 +44,15 @@ def cue(r, s):
         return ("BACKUP / " + brake["cause"], f"预测{label}超限，暂停直退，保留本段终点。")
     if plan == "UNKNOWN_GROUND":
         return ("GROUND COVERAGE", "拟执行路线上的地面证据不足，等待重新规划。")
+    if plan == "CENTER57":
+        return ("CENTER / YAW ONLY", "目标在画面侧边，正在原地转向。测距恢复后再前进。")
     if plan == "WIDE_DEPTH":
-        return ("DEPTH REVIEW", "目标可见，躯干点深度分散，等待两路投影共同确认距离。")
+        return ("DEPTH REVIEW", "已识别目标，躯干雷达点距离分散，暂停移动并重新测距。")
     phase = (r.get("seek57") or {}).get("phase", "")
+    if phase.startswith("SWEEP_") and state == "LOST":
+        denial = r["seek57"].get("retreat_denied63")
+        info = "退路检查未通过 " + denial if denial else "暂无可执行退路"
+        return ("SEARCH / " + (denial or phase), "目标已丢失，转身受阻。" + info + "，正在重新检查。")
     if phase.startswith("BYPASS"):
         return (phase, "丢失目标，正在检查绕行路线和转身空间。S 取消。")
     if plan == "SCAN57":
@@ -139,6 +145,9 @@ def cue(r, s):
     if active and plan == "REID_RECHECK":
         return ("AUTO  /  CHECK ID", "已停车，正在重新核对原目标，无需按 F。S 撤销")
     if why == "CHECKING_STOP" and active:
+        reason = s.get("settling_for64")
+        if reason:
+            return ("WAIT STILL / " + reason, f"因 {reason} 停车，正在确认停稳。任务保留，S 撤销。")
         return (
             "AUTO  /  WAIT STILL",
             "已暂停，保留跟随授权。停稳并复核通过后可自行继续，S 撤销",

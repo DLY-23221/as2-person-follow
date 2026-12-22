@@ -14,6 +14,204 @@ from lattice50 import guidance
 GAP = 0.5
 
 
+class Continuity64(unittest.TestCase):
+    def test_overlap_geometry_rejects_nearer_or_competing_person(self):
+        from tests60 import subject
+        from edge60 import EdgeReview
+        def check(extended=False, lo=3.50, side=-.28, rival=.15, inside=.56):
+            review = EdgeReview()
+            for i in (1, 2):
+                r = subject()
+                r.update(seq=i, t_s=i*.1, status="OK", x_m=3.6, y_m=0.)
+                r["identity"]["trajectory40"] = dict(reason="CONTINUOUS", used=True,
+                                                     track=7, continuation=True, iou=.91)
+                r["identity"]["candidates"][0].update(
+                    combined_cos=.95, anchor_cos=.95, recent_cos=.95)
+                q = r["overlap_review"]["raw"][1]
+                q.update(box=[448,240,582,612], confidence=.14, score=rival)
+                r["people39"] = dict(target=dict(x_m=3.6, y_m=0., lo_m=3.45, hi_m=3.72, support=450),
+                    others=[dict(index=1, status="OK", relation="UNRESOLVED", support=50,
+                                 x_m=3.63, y_m=side, lo_m=lo, hi_m=3.8)])
+                if extended:
+                    r["people39"] = dict(reason="NO_UNIQUE_TARGET", others=[])
+                    q.update(box=[249,100,502,1020], mask_inside64=inside, mask_iou63=.55,
+                             target_cos=.42)
+                review.apply(r)
+            return r["identity_check"]
+        self.assertEqual(check(), "DISTINCT")
+        self.assertEqual(check(extended=True), "DISTINCT")
+        for options in (dict(lo=2.7), dict(side=-.09), dict(rival=.80),
+                        dict(extended=True, inside=.8), dict(extended=True, rival=.88)):
+            self.assertEqual(check(**options), "TARGET_OVERLAP")
+
+    def test_departure_reaches_final_command(self):
+        from tests57 import scanframe, settings, make_row
+        from follow56 import Follow
+        def run(speed):
+            follow = Follow(settings(), .86, max_forward=.60)
+            for i in range(1, 22):
+                row, world = scanframe(i)
+                d = 2.10 + (speed-.20)*.1*(i-21)
+                row.update(make_row(i, d=d))
+                row.update(y_m=0., x_m=d, bearing_deg=0.)
+                world.diag["odom30"] = row["path"]["odom30"] = [.02*i, 0., 0.]
+                p = follow.step(row, world)
+            return row["motion46"]["departing64"], p["cmd"][0]
+        stationary, base = run(0.)
+        receding, fast = run(.55)
+        self.assertEqual(stationary, 0.)
+        self.assertGreater(receding, .45)
+        self.assertGreater(fast, base + .08)
+        self.assertLessEqual(fast, .60)
+
+    def test_review_requires_separate_evidence_for_each_box(self):
+        from tests60 import subject
+        from edge60 import EdgeReview
+        def check(fragment, relation="NO_SEPARATE_DEPTH", step=1, rival=.1):
+            review = EdgeReview()
+            for i in (1, 1+step):
+                r = subject()
+                r.update(seq=i, t_s=i*.1, status="OK", x_m=2., y_m=0.)
+                r["identity"]["trajectory40"] = dict(reason="NO_PREVIOUS")
+                raw = r["overlap_review"]["raw"]
+                if fragment:
+                    raw[1].update(box=[230, 435, 311, 580], confidence=.20)
+                    r["people39"] = dict(target=dict(support=820),
+                                         others=[dict(index=1, status="SPARSE", relation=relation)])
+                else:
+                    r["detector_count"] = 3
+                    raw[1].update(box=[10, 40, 115, 560], score=rival)
+                    r["identity"]["candidates"][0].update(
+                        combined_cos=.56, anchor_cos=.56, recent_cos=.56)
+                    raw[0]["score"] = .56
+                    raw.append(dict(box=[178,102,501,700], confidence=.19,
+                                    mask_iou63=.88, target_cos=.92, score=.57))
+                    r["people39"] = dict(reason="NO_UNIQUE_TARGET", others=[])
+                review.apply(r)
+            return r["identity_check"]
+        for fragment in (True, False):
+            self.assertEqual(check(fragment), "DISTINCT")
+            self.assertEqual(check(fragment, step=2), "TARGET_OVERLAP")
+        self.assertEqual(check(True, "FOREGROUND"), "TARGET_OVERLAP")
+        self.assertEqual(check(False, rival=.55), "TARGET_OVERLAP")
+
+    def test_integer_components_preserve_groups_and_order(self):
+        from unittest.mock import patch
+        import strict32
+        if strict32._labels64 is None:
+            self.skipTest("optional C++ acceleration unavailable")
+        rng = np.random.default_rng(115528)
+        for width in (50, 180, 300, 800, 3500):
+            xyz = rng.integers(-width, width+1, (2500,3), dtype=np.int32)
+            xs = np.array([-81,-41,0,40,81,122,162,203], dtype=np.int32)
+            xyz[:len(xs)] = np.c_[xs, xs*0+4000, xs*0]
+            points = np.c_[xyz, xyz[:,2], np.ones(len(xyz),np.int32)]
+            points[100:120] = points[120:140]
+            with patch.object(strict32,"_labels64",None):
+                expected = list(strict32.components32(points))
+            with patch.object(strict32,"voxel_labels",side_effect=AssertionError("fallback")):
+                actual = list(strict32.components32(points))
+            self.assertEqual([q.tobytes() for q in expected], [q.tobytes() for q in actual])
+
+    def test_local_extent_and_fit_quantiles_are_equivalent(self):
+        from terrain612 import finite_local
+        from geometry42 import _percentiles64
+        for dtype in (np.float32, np.float64):
+            p = np.array([[2.61,0,0],[0,-2.61,0],[0,0,1.60],[0,0,np.inf],[0,np.nan,1],[1,1,1]], dtype)
+            ref = np.isfinite(p).all(1) & (np.abs(p) < [2.61,2.61,1.60]).all(1)
+            np.testing.assert_array_equal(finite_local(p),ref)
+        for n in (100,101,1000,15001):
+            a = np.random.default_rng(n).normal(size=n)
+            levels = (2,5,95,98)
+            np.testing.assert_array_equal(_percentiles64(a,*levels),np.percentile(a,levels))
+
+    def test_wait_still_reports_the_actual_stop(self):
+        from field56 import cue
+        from tests50 import Integration56
+        h = Integration56()
+        h.setUp()
+        h.send(12)
+        h.guard.stop("FRAME_STALE", release=False)
+        self.assertEqual(h.guard.settling_for64, "FRAME_STALE")
+        state = dict(active=True, why=h.guard.reason(), settling_for64=h.guard.settling_for64)
+        self.assertEqual(cue(dict(follow6=dict(why="NAV_DRIVE")), state)[0],
+                         "WAIT STILL / FRAME_STALE")
+
+    def test_bypass_settles_only_before_translation(self):
+        from tests57 import scanframe, settings
+        from recovery57 import Search
+        from tune63 import BYPASS_SPEED
+
+        r, g = scanframe(12, state="LOST")
+        r.update(detector_count=0, identity={})
+        scene = Scene(np.zeros((N,N), bool), np.ones((N,N), bool), rear=True)
+        search = Search(settings(), step=True)
+        g.diag["odom30"] = [0., 0., 0.]
+        search.bypass = (np.zeros(2), 0., 1., .1, 1)
+        diag = {}
+        def step(gyro):
+            g.twist = (.09, 0., gyro)
+            return search.pass_obstacle(r, g, scene, diag)
+        self.assertIsNone(step(.06))
+        self.assertEqual(diag["phase"], "BYPASS_SETTLE")
+        self.assertIsNone(step(.06))
+        self.assertEqual(step(.01)[0], "BYPASS")
+        self.assertEqual(step(.06)[1], [BYPASS_SPEED, 0., 0.])
+        g.diag["odom30"][2] = .09
+        self.assertIsNone(step(.06))
+        self.assertEqual(diag["phase"], "BYPASS_DEVIATION")
+
+    def test_rejected_tighter_curve_keeps_previous_clear_tangent(self):
+        from nav50 import gentler_turn
+        self.assertAlmostEqual(gentler_turn(.18, .09, lambda w: w <= .095), .09)
+        self.assertEqual(gentler_turn(.18, .09, lambda w: False), 0.)
+        self.assertEqual(gentler_turn(.18, -.09, lambda w: True), 0.)
+        self.assertEqual(gentler_turn(-.18, -.09, lambda w: abs(w)<.06), 0.)
+
+    def test_secondary_background_tail_uses_shared_torso(self):
+        from depth43 import estimate
+        mask = np.zeros((1080,1920), np.uint8)
+        mask[245:545,930:1020] = 1
+        d = np.r_[np.linspace(2.,2.15,500),np.linspace(2.17,3.,180)]
+        pts = np.c_[d, d*.01, d*0]
+        uv = np.c_[np.full(len(d),975),315+np.arange(len(d))%135]
+        primary = uv.copy()
+        primary[500:,0] = 920
+        def check(prior):
+            pair = np.arange(len(d)),pts,primary,uv
+            return estimate(None, mask, prior37=prior, projected39=pair, review_wide=True)[0]
+        self.assertEqual(check(None)["status"], "WIDE_DEPTH")
+        self.assertEqual(check((2.,0.,.1))["status"], "OK")
+        self.assertEqual(check((3.,0.,.1))["status"], "WIDE_DEPTH")
+        pts[-1,0] = 1.1
+        self.assertNotEqual(check((2.,0.,.1))["status"], "OK")
+
+    def test_weak_upper_fragment_requires_mask_and_exclusive_depth(self):
+        from tests60 import subject
+        from edge60 import resolve_small, measure_duplicate_masks
+        from copy import deepcopy
+        r = subject()
+        r.update(status="OK")
+        r["identity"]["trajectory40"] = dict(used=True, continuation=True, track=7, iou=.9)
+        q = r["overlap_review"]["raw"][1]
+        q.update(box=[259,106,491,330], confidence=.25)
+        r["people39"] = dict(target=dict(support=300), others=[
+            dict(index=1, relation="NO_SEPARATE_DEPTH", status="INSUFFICIENT_UNIQUE", support=1)])
+        self.assertFalse(resolve_small(deepcopy(r)))
+        m = np.zeros((1080,1920), np.uint8)
+        m[100:700,250:500] = 1
+        other = np.zeros_like(m)
+        other[106:330,259:491] = 1
+        measure_duplicate_masks(r,[m,other])
+        self.assertTrue(resolve_small(deepcopy(r)))
+        for k,v in (("confidence",.5), ("score",.8), ("mask_inside64",.3)):
+            bad = deepcopy(r)
+            bad["overlap_review"]["raw"][1][k] = v
+            self.assertFalse(resolve_small(bad))
+        r["people39"]["others"][0]["relation"] = "FOREGROUND"
+        self.assertFalse(resolve_small(r))
+
+
 class Latency63(unittest.TestCase):
     def test_density_reuses_only_original_near_and_low_points(self):
         from follow17 import RecordedBank
@@ -362,6 +560,18 @@ class RecentIdentity63(unittest.TestCase):
         for force in (False, False, True, True, True):
             v(np.zeros((6, 6, 3)), force_reid=force)
         self.assertEqual(v.encoder.call_count, 4)
+        self.assertEqual(v.single_raw64, dict(box=[0,0,5,5], confidence=.9))
+        # Two proposals now match only the first of the two cached crops.
+        boxes.__len__.return_value = 2
+        boxes.cls = np.array([0,0])
+        boxes.conf = np.array([.8,.2])
+        boxes.xyxy = [[0,0,5,5], [0,0,5,5]]
+        result.masks.data.cpu.return_value.numpy.return_value = np.ones((2,6,6))
+        v._prev_boxes = [(0,0,5,5), (4,4,6,6)]
+        v._prev_feat = np.ones((2,256))
+        v(np.zeros((6,6,3)))
+        self.assertEqual(v.encoder.call_count, 6)
+        self.assertIsNone(v.single_raw64)
 
 
 class ReferenceMap63(unittest.TestCase):
@@ -394,7 +604,23 @@ class ReferenceMap63(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "WAIT_STILL_REF"):
                             proc.frame(*args, seq=i+1)
                         continue
-                    d = proc.frame(*args, seq=i+1).diag
+                    proc.capture_walls63 = i >= 10
+                    env = proc.frame(*args, seq=i+1)
+                    self.assertEqual(hasattr(env,"wall_input63"), i >= 10)
+                    d = env.diag
+                    self.assertNotIn("_points32", d)
+                    if i == 19:
+                        from wall_samples63 import WallSamples
+                        capture = WallSamples(Path(tmp)/"report",live=False)
+                        capture.add(env,i+1,t)
+                        with np.load(next(capture.folder.glob("*.npz"))) as data:
+                            np.testing.assert_array_equal(data["points"], env.wall_input63)
+                            self.assertEqual(np.asarray(data["plane"]).shape,(3,))
+                            self.assertEqual(data["cdr"].tobytes(),buf)
+                            self.assertEqual(len(data["ring"]),len(data["points"]))
+                            np.testing.assert_allclose(data["timestamp"],np.linspace(-.1,0.,len(cloud))[data["source"]])
+                            self.assertEqual(data["origin"].shape,(len(data["points"]),3))
+                            np.testing.assert_array_equal(data["occupied"],env.occupied)
                     self.assertEqual(d["map47"]["epoch"], 1)
                     if i >= 10:
                         self.assertLess(d["anchor_match"], .8)
@@ -992,7 +1218,631 @@ class BranchRun63(unittest.TestCase):
         self.assertEqual(len(d["near18"]), d["near18_total"])
 
 
+class RangeImage64(unittest.TestCase):
+    def test_reverse_parallax_distinguishes_body_streak_from_fixed_obstacle(self):
+        from range64 import EdgeViews
+        for mode in ("body","fixed","missing","still","parallel"):
+            memory = EdgeViews()
+            for k in range(10):
+                x = 0 if mode=="still" else -.032*k
+                nominal = .31-x if mode=="fixed" else .31
+                xyz = np.array([[nominal,.246,.102]])
+                if mode=="parallel":
+                    xyz = np.vstack((xyz,[[.31-d,.246,.102] for d in np.arange(.03,.305,.03)]))
+                mask = np.zeros(len(xyz),bool)
+                mask[0] = True
+                result = memory.update(k+(2 if k==8 and mode=="missing" else 0),k*.1,
+                                       [x,0,0],xyz,xyz,mask)
+            self.assertEqual(bool(result[0]),mode=="body",mode)
+
+    def test_range_rows_keep_real_objects_next_to_corner_at_six_poses(self):
+        from strict32 import Strict32
+        from path6 import ROT32,TL32
+        low = LayeredWalls63.layers()[0]
+        leg = [(x,310,z) for x in range(705,736,5) for z in range(200,561,10)]
+        box = [(x,310,z) for x in range(615,821,10) for z in range(200,491,10)]
+        pole = [(720+10*np.cos(a),310+10*np.sin(a),z)
+                for a in np.arange(0,6.2,.5) for z in range(200,641,15)]
+        for obj in ([],leg,box,pole):
+            for angle in (-20,0,20):
+                for dx in (0,200):
+                    a = np.deg2rad(angle)
+                    rot = np.array([[np.cos(a),np.sin(a)],[-np.sin(a),np.cos(a)]])
+                    pts = np.vstack((low[:,:3],np.asarray(obj).reshape(-1,3))).astype(float)
+                    pts[:,:2] = (pts[:,:2]+[dx,0])@rot.T
+                    pts[:,2] -= 320
+                    raw = (pts*.001-TL32)@ROT32.T
+                    e = np.rad2deg(np.arctan2(raw[:,2],np.hypot(*raw[:,:2].T)))
+                    rings = np.clip(np.rint((e+35)/.8),0,127).astype(np.uint16)
+                    rays = dict(laser_xyz=raw,ring=rings,origin=np.tile(TL32,(len(raw),1)),
+                                protected=np.zeros(len(raw),bool))
+                    pts = np.rint(np.column_stack((pts,pts[:,2]+320,np.ones(len(pts))))).astype(np.int32)
+                    sensor = Strict32(filter_body=True,corner_review=True)
+                    for k in range(1,11):
+                        _,_,audit = sensor.scan(pts,k,k*.1,k*10**8,(0.,0.,0.),rays=rays)
+                    obj_cells = set(map(tuple,np.rint(pts[len(low):,:2]/50).astype(int)))
+                    self.assertEqual(audit["geometry42"]["confirmed_corners63"],1)
+                    self.assertTrue(obj_cells.issubset(set(map(tuple,audit["confirmed"]))))
+
+    def test_slopes_cannot_reconnect_to_large_wall_but_real_patch_can_confirm(self):
+        from strict32 import Strict32
+        from unittest.mock import patch
+        wall = LayeredWalls63.layers()[0]
+        # Thin string of forty points physically connected to the wall.
+        tail = np.array([(600,600-i*5,320,320,1) for i in range(1,41)])
+        cloud = np.vstack((wall,tail))
+        def cut(p,rays):
+            return np.arange(len(p))>=len(wall),dict(source="fixture")
+        with patch("range64.segment",cut):
+            sensor = Strict32(corner_review=True)
+            for k in range(1,14):
+                _,_,audit = sensor.scan(cloud,k,k*.1,k*10**8,(0.,0.,0.))
+            self.assertNotIn([12,8],audit["confirmed"])
+            self.assertIn([12,8],audit["range64"]["EDGE_UNCERTAIN"])
+            self.assertIn([12,12],audit["confirmed"])
+            patch3d = np.array([(600,y,z,z,1) for y in range(380,420,2) for z in range(310,340,2)])
+            for k in range(14,24):
+                _,_,audit = sensor.scan(np.vstack((wall,patch3d)),k,k*.1,k*10**8,(0.,0.,0.))
+                self.assertEqual([12,8] in audit["confirmed"],k==23)
+
+    def test_near_envelopes_retain_measured_extent_and_mixed_cells(self):
+        from geometry42 import near_bounds64,lookup42
+        samples=np.array([[310,271,400],[313,271,405],[310,273,410],[311,272,415]])
+        boxes=near_bounds64(samples,np.array([[6,5]]),np.zeros(4,int),np.array([True]))
+        row=dict(kind42="BULK",decision="CONFIRMED",cells=[[6,5]],near_bounds64=boxes)
+        audit=dict(clusters=[row])
+        x,y,u,v=lookup42(audit)[6,5]
+        self.assertLess(v-y,50)
+        self.assertTrue(((samples[:,:2]>=[x,y]) & (samples[:,:2]<=[u,v])).all())
+        for kind in ("POLE","DROP","BRANCH"):
+            audit["clusters"]=[row,dict(kind42=kind,decision="CONFIRMED",cells=[[6,5]])]
+            self.assertNotIn((6,5),lookup42(audit))
+        audit.update(clusters=[row],range64=dict(EDGE_UNCERTAIN=[[6,5]],edge_cells=[[6,5]]))
+        self.assertNotIn((6,5),lookup42(audit))
+
+    def test_ray_clear_requires_two_rings_all_heights_and_repeated_free(self):
+        from grid50 import Map, M
+        from types import SimpleNamespace
+        from path6 import TL32
+        pose = np.zeros(3)
+        empty = np.empty((0,2))
+        def frame(k, points, groups=(), rings=None):
+            audit = dict(clusters=groups, range64={})
+            diag = dict(evidence19=audit, plane=[0.,0.,-.4], registered=True)
+            data = np.array([[x,0,z-400,z,1] for x,z in points],int)
+            # Synthetic sensor at 40 cm, same height as the tracked tip.
+            scan = dict(origin=np.zeros((len(points),3)),ring=np.array(
+                rings if rings is not None else range(len(points))))
+            return SimpleNamespace(diag=diag,scan64=scan,points64=data,edge_points64=data[:0])
+        for case in ("free","above","behind","same_ring","hit","mixed","gap","second_height","no_rays","retreat","yaw"):
+            grid = Map()
+            def advance(k,w,hit=False):
+                xy = np.array([[.5,0.]]) if hit else empty
+                return grid.update(pose,k*.1,xy,empty,xy,ray_world=w,reset=k==1)
+            group = dict(kind42="BULK",points=1000,decision="CONFIRMED",sign=1,
+                         cells=[[10,0],[10,8]],centre_mm=[500,450,400])
+            groups = [group]
+            if case=="mixed":
+                groups.append(dict(group,kind42="WALL"))
+            points = [(500,400)]*4
+            if case=="second_height":
+                points[-1] = (500,480)
+            s = advance(1,frame(1,points,groups),True)
+            self.assertTrue(s.occ[M+10,M])
+            for k in (2,3,4):
+                points = [(1100,400),(1000,400)]
+                if case=="above":
+                    points = [(1100,650),(1000,650)]
+                if case=="behind":
+                    points = [(350,400),(400,400)]
+                if case=="hit":
+                    points.append((500,400))
+                w = frame(k,points,rings=[1,1] if case=="same_ring" else None)
+                if case=="no_rays" or (case=="gap" and k==3):
+                    w = None
+                pose[:] = 0
+                if case=="retreat":
+                    pose[0] = -.2
+                if case=="yaw":
+                    pose[2] = .1
+                s = advance(k,w)
+                key = (M+14 if case=="retreat" else M+10, M)
+                self.assertEqual(bool(s.occ[key]),case not in ("free","retreat") or k<4,(case,k))
+            self.assertFalse(s.known[key])
+            pose[:] = 0
+
+    def test_actual_ring_ids_and_protected_returns(self):
+        from range64 import segment
+        from path6 import ROT32, TL32
+        # Three nonadjacent IDs, physically adjacent rays. Plateau following
+        # the depth slope belongs to the farther surface.
+        a = np.deg2rad(np.arange(9)*.4)
+        radius = np.array([.24,.27,.30,.33,.36,.39,.42,.42,.42])
+        xyz = np.vstack([np.column_stack((np.cos(a)*radius, np.sin(a)*radius,
+                                         np.zeros(len(a))+z)) for z in (.0,.003,.006)])
+        points = np.rint((xyz@ROT32+TL32)*1000)
+        pts = np.column_stack((points,points[:,2]+300,np.ones(len(points)))).astype(int)
+        info = dict(laser_xyz=xyz,ring=np.repeat([107,5,42],9),protected=np.zeros(len(pts),bool))
+        info["protected"][1] = True
+        pts[2,4] = -1
+        order = np.random.default_rng(72).permutation(len(pts))
+        mask,log = segment(pts[order], {k:v[order] for k,v in info.items()})
+        self.assertEqual(log["source"],"ring")
+        flags = mask[np.argsort(order)].reshape(-1,9)
+        self.assertTrue(flags[1:,:4].all())
+        self.assertFalse(flags[0,1:3].any())
+        self.assertFalse(flags[:,6:].any())
+
+    def test_single_range_jump_never_erases_a_surface(self):
+        from range64 import segment
+        a = np.deg2rad(np.arange(14)*.4)
+        r = np.where(a<.04,.45,1.1)
+        xyz = np.column_stack((np.cos(a)*r,np.sin(a)*r,a*0))
+        p = np.tile([700,200,100,400,1], (len(a),1))
+        edges,_ = segment(p,dict(laser_xyz=xyz,ring=np.ones(len(a),int)))
+        self.assertFalse(edges.any())
+
+    def test_raw_channel_mapping_before_deskew(self):
+        from motion612 import decode
+        from tests17 import packet
+        from path6 import ROT32, TL32
+        points = np.ones((120,3),np.float32)
+        t = np.linspace(-.1,0.,len(points))
+        for be in (False,True):
+            aux = {}
+            base,dt,_ = decode(packet(points,t,be=be,seconds=50),50*10**9,channels=aux)
+            np.testing.assert_allclose(aux["laser_xyz"]@ROT32+TL32,base)
+            np.testing.assert_allclose(aux["timestamp"],t)
+            self.assertEqual(aux["ring"].dtype.kind,"u")
+            self.assertEqual(aux["intensity"].shape,(120,))
+
+
+class CornerReview63(unittest.TestCase):
+    def test_confirmed_corner_steers_around_obstacle_on_either_side(self):
+        from tests58 import row
+        from fast59 import grid_record
+        from follow17 import cells
+        from follow56 import Follow
+        from person6 import settings
+        from recovery57 import Search
+        from echoes63 import JointStrict63
+        from drive56 import verified
+        for side in (-1,1):
+            sensor = JointStrict63(filter_body=True,corner_review=True)
+            follow = Follow(settings(),.86)
+            search = Search(settings(),True)
+            low = LayeredWalls63.layers()[0].copy()
+            low[:,:2] += [500,-400]
+            low[:,1] *= side
+            for k in range(1,17):
+                r,g = row(k,blocked=False)
+                sensor.observe(g,low,k,k*.1,k*10**8)
+                r["path"].update(g.diag)
+                r["map17"] = grid_record(g,cells)
+                p = follow.step(r,g,search=search)
+                search.remember(r,p)
+            self.assertEqual(g.diag["evidence19"]["geometry42"]["confirmed_corners63"],1)
+            self.assertTrue(verified(dict(p,t=k*.1),auto_search=True))
+            self.assertEqual(p["why"],"NAV_DRIVE")
+            self.assertLess(side*p["cmd"][2],0)
+
+    def test_live_corner_review_drives_scene_for_tracking_and_lost_search(self):
+        import os
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from preview50 import parse, Tap
+        from person6 import settings
+        from tests58 import row
+        from fast59 import grid_record
+        from follow17 import cells
+        from drive56 import verified
+
+        command = ("--live --auto-follow --auto-low --auto-search --search-step "
+                   "--allow-reverse --rear-trail --leg-filter "
+                   "--front-gap 0.50 --width 720 --imgsz 640 --corner-review").split()
+        with patch.object(sys, "argv", ["preview50.py", *command, "测试"]), \
+             patch.object(sys.stdin, "isatty", return_value=True), \
+             patch.dict(os.environ, DISPLAY=":0", DASHSCOPE_API_KEY="offline"):
+            args = parse()
+            for speed in ([], ["--max-forward", "0.90"]):
+                with patch.object(sys, "argv", ["preview50.py", *command[:-1], *speed, "测试"]):
+                    original = parse()
+                with patch.object(sys, "argv", ["preview50.py", *command, *speed, "测试"]):
+                    reviewed = parse()
+                self.assertEqual(vars(reviewed), dict(vars(original), corner_review=True))
+                self.assertEqual(reviewed.seconds, 0.0)
+                self.assertFalse(reviewed.record_corners)
+                if speed:
+                    self.assertEqual(reviewed.max_forward, 0.90)
+        self.assertTrue(args.live and args.corner_review and args.auto_follow)
+        self.assertTrue(args.allow_reverse and args.rear_trail and args.search_step)
+        with TemporaryDirectory() as temp, patch("preview50.Window"):
+            out = Path(temp)/"report"
+            out.mkdir()
+            tap = Tap(args,settings(),None,None,None,None,out)
+            self.addCleanup(tap.close47)
+            self.assertTrue(tap.perception.strict32.corner_review)
+            self.assertFalse(getattr(tap.perception, "capture_walls63", False))
+            low,_,_ = LayeredWalls63.layers()
+            plans = []
+            for k in range(1,36):
+                r,g = row(k,blocked=False)
+                tap.perception.strict32.observe(g,low,k,k*.1,k*10**8)
+                r["path"].update(g.diag)
+                r["map17"] = grid_record(g,cells)
+                if k > 15:
+                    r.update(state="LOST", status="NO_TARGET", target_id=None,
+                             identity_check="LOST", detector_count=0, track_ids=[],
+                             identity=dict(candidates=[],prior_id=2))
+                p = tap.planner.step(r,g,search=tap.search)
+                tap.search.remember(r,p)
+                if p["valid"]:
+                    self.assertTrue(verified(dict(p,t=k*.1),auto_search=True))
+                plans.append(p["why"])
+                if k >= 10:
+                    self.assertIn("review63",r["path"]["evidence19"]["geometry42"])
+                    self.assertGreater(r["nav50"]["occupied"],0)
+                    self.assertTrue(tap.planner.nav.scene56.occupied63.any())
+            self.assertIn("NAV_DRIVE",plans[9:15])
+            self.assertIn("SCAN57",plans[15:])
+
+    @staticmethod
+    def profile(levels=5, paired=True):
+        from path6 import ROT32, TL32
+        points = []
+        for ring in range(levels):
+            for sign in ((-1,1) if paired else (-1,)):
+                for i, distance in enumerate([200,240,285,330,370,400,400,400,400]):
+                    a, e = np.deg2rad([15+sign*(5+i*.4), 15+ring*1.5])
+                    direction = np.array([np.cos(e)*np.cos(a),np.cos(e)*np.sin(a),np.sin(e)])
+                    xyz = distance * direction @ ROT32 + 1000*TL32
+                    points.append([*xyz,xyz[2]+310,1])
+        return np.array(points)
+
+    def test_multiple_paired_range_slopes_required_and_plateau_protected(self):
+        from corner63 import paired_slopes
+        for cloud in (self.profile(2), self.profile(paired=False)):
+            self.assertFalse(paired_slopes(cloud).any())
+        cloud = self.profile()
+        result = paired_slopes(cloud).reshape(-1,9)
+        self.assertTrue(result[:,:3].all())
+        self.assertFalse(result[:,5:].any())
+        order = np.random.default_rng(42).permutation(len(cloud))
+        np.testing.assert_array_equal(paired_slopes(cloud[order]),result.ravel()[order])
+
+    def test_wall_extension_returns_to_residual_without_disappearing(self):
+        from corner63 import review
+        from geometry42 import surfaces42, basis
+        low,_,_ = LayeredWalls63.layers()
+        tip = np.array([(400,350,z,z,1) for z in (230,260,290)])
+        cloud = np.vstack((low,tip))
+        faces,rest = surfaces42(cloud,basis(None))
+        self.assertEqual(len(faces),2)
+        faces,rest,log = review(faces,rest,basis(None))
+        self.assertEqual(log["outside"],3)
+        self.assertEqual(log["paired"],0)
+        self.assertCountEqual(map(tuple,np.vstack([p for p,_ in faces]+[rest])),map(tuple,cloud))
+        self.assertTrue(set(map(tuple,tip)) <= set(map(tuple,rest)))
+
+    def test_subthreshold_bulk_returns_cannot_confirm_a_new_tip(self):
+        from strict32 import Strict32
+        scanner = Strict32(corner_review=True)
+        core = np.array([(x,350,180,180,1) for x in range(500,901,2)])
+        tip = np.array([(600+dx,320,180,180,1) for dx in range(5)])
+        for k in range(1,13):
+            cloud = np.vstack((core,tip[:1 if k<10 else 5]))
+            occ,_,_ = scanner.scan(cloud,k,k*.1,k*10**8,(0,0,0))
+            self.assertEqual(occ[Strict63().cell32(.6,.3)], k>=12,k)
+
+    def test_review_keeps_attached_rail_post_and_drop(self):
+        from strict32 import Strict32
+        low,bridge,high = LayeredWalls63.layers()
+        post = [(700,y,z,z,1) for y in range(270,301,5) for z in range(200,601,10)]
+        rail = [(x,y,400,400,1) for x in range(700,721,5) for y in range(300,601,10)]
+        drop = [(600,y,-150,-150,-1) for y in range(100,230)]
+        cloud = np.vstack((low,bridge,high,post,rail,drop))
+        sensor = Strict32(corner_review=True)
+        for k in range(1,11):
+            occ,down,a=sensor.scan(cloud,k,k*.1,k*10**8,(0,0,0))
+        for x,y in ((.70,.3),(.70,.4),(.7,.5),(.4,.85),(1.,.6)):
+            self.assertTrue(occ[Strict63().cell32(x,y)],(x,y))
+        self.assertTrue(down[Strict63().cell32(.6,.15)])
+
+
+class LayeredWalls63(unittest.TestCase):
+    @staticmethod
+    def layers():
+        # A second object connects to the corner at only a few heights.
+        low = [(x,600,z,z,1) for x in range(400,1201,20) for z in range(200,461,20)]
+        low += [(400,y,z,z,1) for y in range(620,981,20) for z in range(200,461,20)]
+        bridge = [(700,600,z,z,1) for z in range(485,560,25)]
+        high = [(x,y,z,z,1) for x in range(650,751,15) for y in range(500,601,15)
+                for z in range(560,821,15)]
+        return np.asarray(low), np.asarray(bridge), np.asarray(high)
+
+    def test_two_levels_do_not_compete_for_corner_support(self):
+        from geometry42 import surfaces42, basis
+        low, bridge, high = self.layers()
+        for side in (1,-1):
+            all_points = np.vstack((low,bridge,high))
+            all_points[:,1] *= side
+            raw = np.random.default_rng(454).permutation(all_points)
+            faces, rest = surfaces42(raw,basis(None))
+            self.assertEqual(len(faces),2)
+            self.assertTrue(all('layer_cut_mm63' in m for _,m in faces))
+            self.assertCountEqual(map(tuple,np.vstack([p for p,_ in faces]+[rest])),
+                                  map(tuple,all_points))
+            self.assertEqual(int((rest[:,3]>=560).sum()),len(high))
+
+    def test_real_upper_obstacle_and_both_lower_walls_reach_the_grid(self):
+        from strict32 import Strict32
+        low, bridge, high = self.layers()
+        scanner = Strict32()
+        for i in range(1,15):
+            cloud = np.vstack((low, bridge if i%2 else bridge[:0], high))
+            occ,_,audit = scanner.scan(cloud,i,i*.1,i*10**8,(0.,0.,0.))
+            self.assertEqual(audit['geometry42']['corners'],1)
+            self.assertEqual(audit['geometry42']['confirmed_corners63'],int(i>=10))
+            for x,y in ((.7,.5),(.4,.85),(1.,.6)):
+                self.assertEqual(bool(occ[Strict63().cell32(x,y)]),i>=10,(x,y,i))
+
+    def test_wall_track_uses_corner_with_variable_occlusion_and_resets_after_gap(self):
+        from strict32 import Strict32
+        scanner = Strict32()
+        low,_,_ = self.layers()
+        for i in range(1,15):
+            # The far end moves in and out of view, the corner stays fixed.
+            cloud = low if i%2 else low[low[:,0]<=880]
+            if i == 12:
+                cloud = cloud[:0]
+            _,_,a = scanner.scan(cloud,i,.1*i,i*10**8,(0.,0.,0.))
+            counts = sorted(g["count"] for g in a["clusters"] if g["kind42"]=="WALL")
+            if i == 12:
+                self.assertFalse(counts)
+            else:
+                self.assertEqual(counts,[min(i,10) if i<12 else i-12]*2)
+
+    def test_wall_and_corner_fit_use_no_random_sampling(self):
+        from unittest.mock import patch
+        from geometry42 import surfaces42, basis
+        low,bridge,high = self.layers()
+        with patch("numpy.random.default_rng",side_effect=AssertionError("random sampling")):
+            for cloud,count in ((low[low[:,1]==600],1),(low,2),(np.vstack([low,bridge,high]),2)):
+                faces,_ = surfaces42(cloud,basis(None))
+                self.assertEqual(len(faces),count)
+                self.assertTrue(all(m["method63"]=="HOUGH_TLS" for _,m in faces))
+
+    def test_perpendicular_faces_at_different_heights_are_not_a_corner(self):
+        from geometry42 import surfaces42, basis
+        low,bridge,_ = self.layers()
+        high = low[low[:,0]==400].copy()
+        high[:,2:4] += 360
+        low = low[low[:,1]==600]
+        f,_ = surfaces42(np.vstack((low, bridge, high)),basis(None))
+        self.assertLess(len(f),2)
+
+
 class CornerRun63(unittest.TestCase):
+    def test_preview_marks_measured_walls_without_connecting_gaps(self):
+        from preview50 import draw_map
+        from copy import deepcopy
+        wall = dict(kind42="WALL", cells=[[10,10],[15,10],[20,10]],decision="CONFIRMED")
+        bulk = dict(kind42="BULK", cells=[[20,10]],decision="CONFIRMED")
+        audit = dict(geometry42=dict(planes=[{}], corners=0), clusters=[wall,bulk])
+        row = dict(path=dict(evidence19=audit),map17=dict(occ=wall["cells"]),nav50=dict(live56=False))
+        before = deepcopy(row)
+        hud = np.zeros((720,1280,3),np.uint8)
+        draw_map(hud,row)
+        panel = hud[313:647,12:346]
+        self.assertEqual(tuple(panel[216,135]),(240,228,72))
+        self.assertEqual(tuple(panel[184,135]),(54,81,230))
+        self.assertEqual(tuple(panel[208,135]),(39,29,17))
+        self.assertEqual(row,before)
+        row["nav50"]["live56"] = True
+        draw_map(hud,row)
+        self.assertEqual(tuple(panel[216,135]),(54,81,230))
+        audit["geometry42"]["review63"] = dict(outside=0,paired=0)
+        draw_map(hud,row)
+        self.assertEqual(tuple(panel[216,135]),(240,228,72))
+
+    def test_continuous_samples_extend_past_preview_window_and_keep_source_immutable(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from wall_samples63 import SessionSamples
+        with TemporaryDirectory() as temp:
+            out = Path(temp)/"report"
+            out.mkdir()
+            log = SessionSamples(out)
+            cloud = np.array([[500,300,200,200,1]], dtype=np.int32)
+            world = SimpleNamespace(wall_input63=cloud,twist=[0.,0.,0.],
+                diag=dict(plane=[0.,0.,-.4], scan_ns=10**8,
+                          evidence19=dict(geometry42=dict(corners=0))))
+            try:
+                for n in range(151):
+                    cloud[0,0] = 500+n
+                    log.add(world,n,n*.1)
+                    cloud[0,0] = 0
+                    log.flush()
+            finally:
+                log.close()
+            self.assertEqual((log.saved,log.failed,log.skipped),(151,0,0))
+            with np.load(log.folder/"00000150.npz",allow_pickle=False) as sample:
+                self.assertEqual(sample["points"][0,0],650)
+            self.assertFalse(list(out.iterdir()))
+
+    def test_session_sampler_full_queue_never_waits_for_writer(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from threading import Event
+        from unittest.mock import patch
+        from wall_samples63 import SessionSamples
+        world = SimpleNamespace(wall_input63=np.array([[500,300,200,200,1]]),twist=[0.,0.,0.],
+            diag=dict(plane=[0.,0.,-.4], scan_ns=10**8,
+                      evidence19=dict(geometry42=dict(corners=0))))
+        entered, release = Event(), Event()
+        def blocked(*args, **kwargs):
+            entered.set()
+            release.wait(2.)
+            raise OSError("disk error")
+        with TemporaryDirectory() as temp, patch("wall_samples63.np.savez", blocked):
+            log = SessionSamples(Path(temp)/"report")
+            try:
+                log.add(world,0,0.)
+                self.assertTrue(entered.wait(1.))
+                for n in range(1,10):
+                    log.add(world,n,n*.1)
+                self.assertEqual(log.skipped,1)
+            finally:
+                release.set()
+                log.close()
+            self.assertEqual(log.failed,9)
+            self.assertFalse(list(log.folder.glob("*.npz")))
+
+    def test_preview_wall_samples_round_trip_without_images(self):
+        from wall_samples63 import WallSamples, replay
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        cloud = np.array([(x,400,z,z,1) for x in range(300,901,20) for z in range(100,501,20)]
+                         + [(900,y,z,z,1) for y in range(420,950,20) for z in range(100,501,20)], np.int32)
+        with TemporaryDirectory() as temp:
+            out = Path(temp)/"report"
+            out.mkdir()
+            with self.assertRaises(ValueError):
+                WallSamples(out, live=True)
+            logger = WallSamples(out, live=False)
+            for k in range(1,11):
+                world = SimpleNamespace(wall_input63=cloud,twist=(0.,0.,0.),
+                    diag=dict(plane=[0.,0.,-.4], scan_ns=k*10**8,
+                              evidence19=dict(geometry42=dict(corners=0))))
+                logger.add(world,k,k*.1)
+            self.assertFalse(list(out.iterdir()))
+            self.assertEqual(logger.saved,10)
+            summary = replay(logger.folder)
+            self.assertEqual(summary["frames"],10)
+            self.assertEqual(summary["corner_frames"],10)
+            self.assertEqual(summary["two_confirmed_walls"],1)
+            self.assertEqual(summary["confirmed_corner_frames"],1)
+            self.assertEqual(summary["layer_corner_frames"],0)
+            self.assertEqual(summary["original_corner_frames"],0)
+
+    def test_spatial_seeds_find_both_walls_around_dense_attached_clutter(self):
+        from geometry42 import surfaces42, basis
+        # A dense, short vertical patch wins the residual point vote but
+        # is too short to be a wall. All points have vertical support.
+        first = [(700, y, z, z, 1) for y in range(400, 1250, 10) for z in range(100, 501, 20)]
+        second = [(x, 400, z, z, 1) for x in range(720, 1570, 30) for z in range(100, 501, 20)]
+        patch = [(1080, y, z, z, 1) for y in range(430, 562, 3) for z in range(100, 501, 17)]
+        for swap in (False, True):
+            for side in (-1,1):
+                xyz = np.array(first+second+patch,float)
+                if swap:
+                    xyz[:, :2] = xyz[:, 1::-1]
+                xyz[:,1] *= side
+                faces, rest = surfaces42(xyz, basis(None))
+                self.assertEqual(len(faces),2)
+                self.assertCountEqual(map(tuple,rest),map(tuple,xyz[-len(patch):]))
+                self.assertEqual(sum(len(q) for q,_ in faces)+len(rest),len(xyz))
+                # The direct Hough pair can now succeed before the equal-column retry.
+                # Exercise that retry separately on the same measured points.
+                from geometry42 import _spatial_corner
+                _, column = np.unique(np.floor(xyz[:,:2]/40),axis=0,return_inverse=True)
+                retry = _spatial_corner(xyz, np.eye(3), xyz[:,:3], column.ravel(),
+                                        np.unique(column))
+                self.assertIsNotNone(retry)
+                self.assertTrue(all(m.get("spatial_refit63") for _,m in retry[0]))
+                self.assertCountEqual(map(tuple,retry[1]),map(tuple,rest))
+        occ, note = Strict63().run10(np.array(first+second+patch))
+        self.assertTrue(occ[Strict63().cell32(1.10,.45)])
+        self.assertEqual(note["geometry42"]["corners"],1)
+
+    def test_dense_flat_clutter_does_not_make_a_second_wall(self):
+        from geometry42 import surfaces42, basis
+        first = [(700,y,z,z,1) for y in range(400,1250,10) for z in range(100,501,20)]
+        second = [(x,y,200,200,1) for x in range(720,1570,10) for y in range(390,411,2)]
+        faces, rest = surfaces42(np.array(first+second),basis(None))
+        self.assertLess(len(faces),2)
+        self.assertGreaterEqual(len(rest),len(second))
+
+    def test_joint_corner_reclaims_short_face_without_absorbing_post(self):
+        from geometry42 import surfaces42, basis
+        wall = [(x,400,z,z,1) for x in range(300,900,10) for z in range(100,501,20)]
+        short = [(900,y,z,z,1) for y in range(410,591,10) for z in range(100,501,20)]
+        post = [(x,450,z,z,1) for x in range(835,871,5) for z in range(100,501,20)]
+        for side in (-1,1):
+            for axes in ([0,1],[1,0]):
+                for data in (wall+short+post, short+wall+post):
+                    cloud = np.asarray(data, float)
+                    cloud[:,1] *= side
+                    cloud[:,:2] = cloud[:,axes]
+                    faces, rest = surfaces42(cloud, basis(None))
+                    self.assertEqual(len(faces), 2)
+                    self.assertCountEqual(map(tuple,rest), map(tuple,cloud[-len(post):]))
+                    self.assertCountEqual(map(tuple,np.vstack([f[0] for f in faces] + [rest])),
+                                          map(tuple,cloud))
+                    for pts, model in faces:
+                        self.assertGreaterEqual(model["span_mm"],180)
+                        self.assertGreaterEqual(len(pts),100)
+                        self.assertLessEqual(np.max(abs(pts[:,:3] @ model["normal_xyz"]
+                                                        - model["offset_mm"])),12.01)
+        occ, note = Strict63().run10(np.asarray(wall+short+post,float))
+        self.assertEqual(note["geometry42"]["corners"],1)
+        self.assertTrue(occ[Strict63().cell32(.85,.45)])
+        self.assertTrue(any(c["kind42"] == "BRANCH" and c["decision"] == "CONFIRMED"
+                            for c in note["clusters"]))
+
+    def test_too_short_and_disconnected_faces_cannot_certify_corner(self):
+        from geometry42 import surfaces42, basis
+        wall = [(x,400,z,z,1) for x in range(300,900,10) for z in range(100,501,20)]
+        for start,end in ((410,580), (520,900)):
+            near = [(900,y,z,z,1) for y in range(start,end,10) for z in range(100,501,20)]
+            pts = np.asarray(wall+near,float)
+            faces, rest = surfaces42(pts,basis(None))
+            self.assertLess(len(faces),2)
+            self.assertEqual(len(rest)+sum(len(q) for q,_ in faces),len(pts))
+
+    def test_non_right_corner_and_single_wall(self):
+        from geometry42 import surfaces42, basis
+        base = [(x,400,z,z,1) for x in range(300,901,10) for z in range(100,501,20)]
+        for angle in (None, 75, 105):
+            extra = []
+            if angle:
+                a = np.deg2rad(angle)
+                extra = [(900+t*np.cos(a),400+t*np.sin(a),z,z,1)
+                         for t in range(15,550,15) for z in range(100,501,20)]
+            faces, rest = surfaces42(np.array(base+extra,float),basis(None))
+            self.assertEqual(len(faces), 2 if angle else 1)
+            self.assertEqual(len(rest), 0)
+
+    def test_echo_removal_keeps_cell_height_alignment(self):
+        from echoes63 import EchoReview
+        review = EchoReview()
+        for i in range(21):
+            sample = BranchRun63().scan(i*.02)
+            group = sample["evidence19"]["clusters"][0]
+            group["cell_height_mm63"] = [x*10+y for x,y in group["cells"]]
+            changed = review.apply(sample, i, i*.1)
+        self.assertTrue(changed)
+        self.assertEqual(group["cell_height_mm63"], [x*10+y for x,y in group["cells"]])
+
+    def test_local_height_prevents_tall_cluster_confirming_a_new_low_tip(self):
+        from grid50 import Observations
+        from strict32 import Strict32
+        sensor, obs = Strict32(), Observations()
+        for k in range(1,21):
+            core = [(x,500,300,300,1) for x in range(300,925,2)]
+            tip = [(600,y,300,300,1) for y in range(300,500,2)]
+            if k >= 10:
+                tip = [(600,y,100,100,1) for y in range(300,500,2)]
+                tip += [(600,500,z,z,1) for z in range(100,301,20)]
+            _,_,note = sensor.scan(np.asarray(core+tip),k,.1*k,k*10**8,(0.,0.,0.))
+            row = dict(seq=k,t_s=k*.1,path=dict(scan_ns=k*10**8,odom30=[0.,0.,0.],
+                       map47=dict(epoch=1),evidence19=note))
+            _,hits,_,_,_ = obs.update(row)
+            if k in (10,19):
+                self.assertIn([12,6], note["confirmed"])
+                self.assertEqual(np.any(np.linalg.norm(hits - [.6,.3], axis=1)<.01), k==19)
+                self.assertTrue(np.any(np.linalg.norm(hits - [.6,.5], axis=1)<.01))
+
     def test_reclassified_side_cluster_needs_previous_spatial_support(self):
         from boundary62 import approach
         from scipy.spatial import cKDTree
@@ -1582,6 +2432,28 @@ class FieldIssues63(unittest.TestCase):
             self.assertIsNone(search.inspect57(row, world, build_scene([])))
             self.assertIsNone(search.bypass)
 
+    def test_bypass_interrupted_before_translation_is_replanned(self):
+        from tests57 import scanframe, settings
+        from recovery57 import Search
+        from unittest.mock import patch
+        search = Search(settings(), step=True)
+        search.remember(dict(state="TRACK", identity_check="SINGLE", status="OK",
+                             box=[730,200,870,600], task=1, target_id=1, t_s=0.), {})
+        search.start = search.first = .1
+        scene = build_scene([])
+        with patch("recovery57.bypass_route", side_effect=[None, (.42, 1.), (-.42, 1.)]):
+            for k in (12,13,14,15,22):
+                row, world = scanframe(k, state="LOST")
+                if k == 14:
+                    row["detector_count"] = 1
+                action = search.inspect57(row, world, scene)
+                if k == 13:
+                    self.assertEqual(row["seek57"]["phase"], "BYPASS_TURN")
+                if k == 14:
+                    self.assertIsNone(action)
+            self.assertEqual(row["seek57"]["phase"], "BYPASS_TURN")
+            self.assertLess(action[1][2], 0.)
+
     def test_lost_bypass_then_scan(self):
         from tests57 import scanframe, settings, sample
         from tests50 import Integration56
@@ -2002,7 +2874,7 @@ class LostRetreat63(unittest.TestCase):
         self.k = 0
 
     def frame(self, x=0., obstacle=.45, *, people=0, epoch=1, weak=False, run=False,
-              found=False, review=False, lateral=0, extra=None):
+              found=False, review=False, lateral=0, extra=None, visual=None):
         from tests58 import row
         from tests17 import sample
         from path6 import MID
@@ -2039,6 +2911,8 @@ class LostRetreat63(unittest.TestCase):
             r["path"]["evidence19"].update(confirmed=cells, clusters=[
                 dict(decision="CONFIRMED", points=350, count=10, cells=cells,
                      centre_mm=[50*i, 50*lateral, 300], kind42="BULK", sign=1)])
+        if visual:
+            visual(r)
         self.r = r
         p = h.controller.step(r, g, search=self.search)
         p["t"] = h.t - .04
@@ -2055,6 +2929,70 @@ class LostRetreat63(unittest.TestCase):
             guard.tick()
             self.assertIsNone(guard.fault)
         return p
+
+    def test_search_does_not_restart_reverse_on_small_unrelated_boxes(self):
+        from drive56 import verified
+        from copy import deepcopy
+        def raw(r):
+            r.update(track_ids=[], single_raw64=dict(box=[705,702,766,785], confidence=.19))
+            r["identity"]["reason"] = "NO_TRACK"
+        def other(r):
+            r.update(track_ids=[56])
+            r["identity"].update(reason="LOW_RECENT", candidates=[dict(
+                id=56, confidence=.44, box=[705,702,766,785], gate="ELIGIBLE", recent_cos=-.09)])
+        self.assertFalse(self.frame(people=1, visual=other)["valid"])
+        for _ in range(8):
+            first = self.frame(run=True)
+        self.assertLess(self.h.guard.last[0], 0)
+        leg = first["proof57"]["leg_seq"]
+        for visual in (raw, other):
+            p = self.frame(-.025, people=1, run=True, visual=visual)
+            self.assertEqual(p["proof57"]["leg_seq"], leg)
+            self.assertLess(self.h.guard.last[0], 0)
+        bad = deepcopy(p)
+        bad["proof57"]["continuation63"]["other64"]["recent_cos"] = .8
+        self.assertFalse(verified(bad, auto_search=True))
+        self.assertFalse(self.frame(-.04, people=1, run=True)["valid"])
+        self.assertEqual(self.r["seek57"]["phase"], "BACKUP_WAIT_VISION")
+        resumed = self.frame(-.04, run=True)
+        self.assertEqual(resumed["proof57"]["leg_seq"], leg)
+
+    def test_lost_weak_boxes_allow_only_verified_reverse(self):
+        from tests58 import row
+        from drive56 import verified
+        from path6 import MID
+        from copy import deepcopy
+        seq = 0
+        for confidence in (.21, .55):
+            seq += 1
+            r,g = row(seq,blocked=False)
+            raw = [dict(confidence=confidence, box=[640,390,740,512]),
+                   dict(confidence=.11, box=[646,410,740,515])]
+            r.update(state="LOST", identity_check="LOST", status="NO_TARGET", target_id=None,
+                     track_ids=[], identity=dict(prior_id=2, reason="NO_TRACK", candidates=[]),
+                     detector_count=2, overlap_review=dict(raw=raw))
+            g.occupied[MID+8, MID] = True
+            r["map17"]["occ"] = [[8,0]]
+            g.diag["evidence19"].update(confirmed=[[8,0]], clusters=[
+                dict(decision="CONFIRMED", points=200, count=10, cells=[[8,0]],
+                     centre_mm=[400,0,300], kind42="BULK", sign=1)])
+            p = self.h.controller.step(r,g,search=self.search)
+            p["t"] = r["t_s"]
+            if confidence < .4:
+                self.assertEqual(p["why"], "BACKUP57")
+                self.assertTrue(verified(p, auto_search=True))
+                bad = deepcopy(p)
+                bad["proof57"]["weak_boxes63"][0]["confidence"] = .6
+                self.assertFalse(verified(bad, auto_search=True))
+            else:
+                self.assertFalse(p["valid"])
+
+    def test_failed_rear_check_still_evaluates_clear_turn(self):
+        for _ in range(12):
+            p = self.frame(obstacle=.50, weak=True)
+        self.assertEqual(self.r["rear58"]["reason"], "REAR_WEAK")
+        self.assertEqual(p["why"], "SCAN57", self.r["seek57"])
+        self.assertEqual(p["cmd"][:2], [0.,0.])
 
     def test_lost_scan_rate_and_guard(self):
         from copy import deepcopy
@@ -3265,6 +4203,228 @@ class Bearing63(unittest.TestCase):
         self.assertGreater(ray(351.0, 325.0), ray(352.0, 325.0))
         # Far outside the imager still rejects.
         self.assertIsNone(ray(1e6, 0.0))
+
+
+class Interruptions63(unittest.TestCase):
+    def edge(self, cause, sign=1, *, blocked=False, auto=True, **extra):
+        import tests58
+        from follow56 import Follow
+        from recovery57 import Search
+        from person6 import settings
+        f = Follow(settings(), .86)
+        search = Search(settings()) if auto else None
+        x = 210 if sign > 0 else 1710
+        for k in range(1, 5):
+            r, g = tests58.row(k, blocked=False)
+            if blocked:
+                from path6 import MID
+                g.occupied[MID+7, MID+3] = True
+                g.diag["evidence19"]["confirmed"] = r["map17"]["occ"] = [[7, 3]]
+                g.diag["evidence19"]["clusters"] = [dict(
+                    points=160, count=10, decision="CONFIRMED", cells=[[7,3]],
+                    centre_mm=[350,150,350], kind42="POLE", sign=1)]
+            r.update(status=cause, box=[x-90, 120, x+90, 570],
+                     aim44=dict(source="TORSO", clipped=False, ray_deg=sign*52., u=x))
+            for key in ("range_m", "support", "x_m", "y_m", "bearing_deg"):
+                r.pop(key, None)
+            r.update(extra)
+            p = f.step(r, g, search=search)
+            p["t"] = r["t_s"]
+            if search:
+                search.remember(r, p)
+        return p
+
+    def test_missing_side_depth_turns_only_towards_current_mask(self):
+        from drive56 import verified
+        for cause, sign in (("LOW_COVERAGE", 1), ("SPARSE", -1)):
+            p = self.edge(cause, sign)
+            self.assertTrue(p["valid"], p)
+            self.assertEqual(p["cmd"][:2], [0., 0.])
+            self.assertGreater(sign*p["cmd"][2], 0)
+            self.assertTrue(verified(p, auto_search=True))
+            self.assertFalse(verified(p, auto_search=False))
+            for bad in ([.1, 0., .2], [0., 0., -sign*.2]):
+                self.assertFalse(verified(dict(p, cmd=bad, checked=bad,
+                    proof57=dict(p["proof57"], cmd=bad)), auto_search=True))
+
+    def test_edge_guard_can_turn_again_after_reacquiring_depth(self):
+        import tests50, tests58
+        from tests17 import sample, settings
+        from recovery57 import Search
+        h = tests50.Integration56()
+        h.setUp()
+        guard = h.guard
+        guard.scan_enabled = True
+        search = Search(settings())
+        for k in range(1, 20):
+            r, g = tests58.row(k, blocked=False)
+            if k in (11, 12) or k > 14:
+                sign = 1 if k < 13 else -1
+                x = 960 - 750 * sign
+                r.update(status="SPARSE", box=[x-90,120,x+90,570],
+                         aim44=dict(source="TORSO", clipped=False, ray_deg=sign*52., u=x))
+                for key in ("range_m", "support", "x_m", "y_m", "bearing_deg"):
+                    r.pop(key, None)
+            p = h.controller.step(r, g, search=search)
+            search.remember(r, p)
+            if k == 12:
+                self.assertIsNotNone(search.center_origin)
+            h.t += .1
+            p["t"] = h.t-.04
+            guard.state(sample(h.t))
+            if h.t - guard.service.checked > .7:
+                guard.service.refresh("follow")
+            guard.view(p)
+            guard.auto_start(lambda: None, lambda: False)
+            guard.tick()
+            if k in (12, 19):
+                self.assertGreater(sign*guard.last[2], 0, (k, p["why"], h.events[-2:]))
+                self.assertEqual(tuple(guard.last[:2]), (0.,0.))
+
+    def test_no_search_on_conflict_or_missing_current_mask(self):
+        for kw in (dict(blocked=True), dict(auto=False), dict(aim44=None), dict(conf=.2),
+                   dict(identity_check="TARGET_OVERLAP"), dict(gap_ms=80),
+                   dict(CAD_Z90=dict(front44=.4)), dict(detector_count=2)):
+            self.assertFalse(self.edge("SPARSE", **kw)["valid"], kw)
+        self.assertFalse(self.edge("TWO_LAYERS")["valid"])
+
+    def test_disjoint_or_tiny_peripheral_box_does_not_veto_measured_target(self):
+        from tests60 import subject, check
+        from copy import deepcopy
+        r = subject()
+        r.update(status="OK")
+        r["identity"]["trajectory40"] = dict(used=True, continuation=True, track=7, iou=.91)
+        r["people39"] = dict(target=dict(support=120), others=[
+            dict(index=1, relation="NO_SEPARATE_DEPTH", status="INSUFFICIENT_UNIQUE", support=2)])
+        r["overlap_review"]["raw"][1].update(box=[160,240,286,445], confidence=.24)
+        self.assertEqual(check(deepcopy(r)), "DISTINCT")
+        for changes in (dict(score=.65), dict(confidence=.7), dict(box=[250,240,425,445])):
+            bad = deepcopy(r)
+            bad["overlap_review"]["raw"][1].update(changes)
+            self.assertEqual(check(bad), "TARGET_OVERLAP")
+        for relation in ("FOREGROUND", "UNRESOLVED"):
+            bad = deepcopy(r)
+            bad["people39"]["others"][0]["relation"] = relation
+            self.assertEqual(check(bad), "TARGET_OVERLAP")
+
+    def test_equal_score_duplicate_needs_matching_current_mask(self):
+        from tests60 import subject, check
+        from copy import deepcopy
+        r = subject()
+        r.update(status="OK", people39=dict(reason="NO_UNIQUE_TARGET", others=[]))
+        r["identity"]["trajectory40"] = dict(used=True, continuation=True, track=7, iou=.88)
+        raw = r["overlap_review"]["raw"]
+        raw[1].update(box=[250, 102, 615, 700], confidence=.20, target_cos=.93, score=.80)
+        self.assertEqual(check(deepcopy(r)), "TARGET_OVERLAP")
+        raw[1]["mask_iou63"] = .94
+        self.assertEqual(check(deepcopy(r)), "DISTINCT")
+        raw[1]["track_id"] = 22
+        self.assertEqual(check(r), "TARGET_OVERLAP")
+
+    def test_mixed_corner_preserves_nonwall_points_on_both_sides(self):
+        from geometry42 import surfaces42
+        for sign in (-1, 1):
+            wall = [[x, sign*600, z, z+300, 1] for x in range(350,1001,25) for z in range(0,401,25)]
+            wall += [[1000, sign*y, z, z+300, 1] for y in range(100,600,25) for z in range(0,401,25)]
+            flat = [[x, sign*y, 80, 380, 1] for x in range(395,975,15) for y in range(110,580,15)]
+            faces, rest = surfaces42(np.array(wall+flat), np.eye(3))
+            self.assertEqual(len(faces), 2)
+            self.assertEqual(sorted(map(tuple,rest)), sorted(map(tuple,flat)))
+
+
+    def test_side_bulk_requires_parallax_and_cell_specific_consensus(self):
+        from echoes63 import EchoReview
+        for bad in ("", "stationary", "post", "mixed", "drop", "covered", "missing"):
+            e = EchoReview()
+            for k in range(22):
+                d = BranchRun63().scan(0. if bad == "stationary" else k*.02)
+                a = d["evidence19"]
+                g = a["clusters"][0]
+                g.update(kind42="BULK", plane42=None, points=2500)
+                a["geometry42"]["planes"] = []
+                if bad == "covered" and k < 9:
+                    a["confirmed"].append([round((.72 - k*.02)/.05), 5])
+                if k == 21:
+                    if bad == "mixed":
+                        d["near18"].append([300,250,-85]*2+[220,220,6,5,17])
+                        d["near18_total"] += 1
+                    if bad == "missing":
+                        d["near18_truncated"] = True
+                    if bad in ("drop","post"):
+                        a["clusters"].append(dict(kind42=bad.upper(), decision="CONFIRMED",
+                                                 cells=[[6,5]], sign=-1 if bad=="drop" else 1))
+                e.apply(d,k,k*.1)
+            self.assertEqual([6,5] in a["confirmed"], bool(bad), bad)
+            self.assertIn([8,12], a["confirmed"])
+
+    def test_visible_torso_with_top_cropped_can_still_turn_at_edge(self):
+        p = self.edge("EDGE_CROP", box=[1,2,301,761],
+                      aim44=dict(source="TORSO", u=80., v=360., ray_deg=54., clipped=True))
+        self.assertTrue(p["valid"])
+        self.assertEqual(p["cmd"][:2], [0.,0.])
+
+    def test_far_secondary_layer_can_only_center_never_advance(self):
+        layer = dict(status="TWO_LAYERS", front44=1.73, nearer37=True)
+        p = self.edge("LOW_COVERAGE", X_TEST=layer)
+        self.assertTrue(p["valid"])
+        self.assertEqual(p["cmd"][:2], [0.,0.])
+        self.assertFalse(self.edge("LOW_COVERAGE", X_TEST=dict(layer, front44=.83))["valid"])
+
+    def test_one_frame_overlap_zeroes_immediately_and_waits_for_fresh_plans(self):
+        import tests50
+        from tests17 import sample
+        h = tests50.Integration56()
+        h.setUp()
+        h.send(13)
+        h.seq += 1
+        h.t += .1
+        g = h.guard
+        g.state(sample(h.t))
+        p = dict(task=1, track=1, valid=False, cmd=[0.,0.,0.], why="IDENTITY_REVIEW",
+                 t=h.t-.04, seq=h.seq, stamp=h.seq*10**8, overlap_hold63=True)
+        g.view(p)
+        g.tick()
+        self.assertEqual(tuple(h.client.commands[-1]), (0.,0.,0.))
+        self.assertEqual(h.client.stops, 0)
+        self.assertEqual(g.session, (1,1))
+        h.send(2)
+        self.assertEqual(tuple(g.last),(0.,0.,0.))
+        h.send()
+        self.assertGreater(g.last[0], 0)
+        self.assertEqual(h.client.stops, 0)
+
+    def test_overlap_zero_needs_ack_and_stationary_feedback(self):
+        import tests50
+        from limits6 import FRAME_MAX
+        from tests17 import sample
+        for ack in (False, True):
+            h = tests50.Integration56()
+            h.setUp()
+            h.send(13)
+            g = h.guard
+            if not ack:
+                h.client.Move = lambda *args: 42
+            g.soft_hold("IDENTITY_REVIEW", overlap=True)
+            if ack:
+                self.assertEqual(h.client.stops, 0)
+                h.t += FRAME_MAX + .001
+                g.state(sample(h.t, speed=.15))
+                g.tick()
+            self.assertGreater(h.client.stops, 0)
+            self.assertIsNone(g.overlap_zero)
+
+    def test_mask_overlap_is_computed_from_both_segmentations(self):
+        from edge60 import measure_duplicate_masks
+        from tests60 import subject
+        r = subject()
+        r.update(status="OK")
+        r["overlap_review"]["raw"][1]["box"] = [250, 102, 615, 700]
+        a = np.zeros((1080,1920), np.uint8)
+        a[150:450,300:420] = 1
+        b = a.copy()
+        b[150:450,420:450] = 1
+        measure_duplicate_masks(r, [a,b])
+        self.assertAlmostEqual(r["overlap_review"]["raw"][1]["mask_iou63"], .8)
 
 
 class WallScene(unittest.TestCase):

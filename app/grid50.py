@@ -110,14 +110,21 @@ class Observations:
                 continue
             cells = np.asarray(g["cells"], float)
             xy = cells * D @ rot(p[2]).T + p[:2]
-            z = g["centre_mm"][2] / 1000.0
-            if not np.isfinite(z):
-                continue
+            heights = g.get("cell_height_mm63")
+            if heights is None:
+                # Legacy reports only logged the group centre.
+                z = np.full(len(xy), g["centre_mm"][2] / 1000.)
+            else:
+                z = np.asarray(heights, float) / 1000.
+                if z.shape != (len(xy),):
+                    raise ValueError("inconsistent cell heights")
+            if not np.isfinite(z).all():
+                raise ValueError("invalid obstacle height")
             if g.get("kind42") == "WALL" and g["sign"] == 1:
                 vertical.append(xy)
             groups.append(g)
             items.append(
-                np.column_stack([xy, np.full(len(xy), z), np.full(len(xy), g["sign"])])
+                np.column_stack([xy, z, np.full(len(xy), 3 if g.get("kind42")=="EDGE" else g["sign"])])
             )
         x = np.vstack(items) if items else np.empty((0, 4))
         # xyz support within 8 cm, sign separation is 2 m in the index
@@ -134,7 +141,7 @@ class Observations:
             prior_walls = np.vstack([q for _, q in self.series] + [wall])
             ok[ok] = np.isfinite(
                 cKDTree(prior_walls).query(x[ok, :2], distance_upper_bound=0.055)[0]
-            ) & (x[ok, 3] > 0)
+            ) & (x[ok, 3] == 1)
         self.series.append((cKDTree(x), wall))
         # Audit upstream group invariants before applying independent patch-level evidence.
         legacy = set()
@@ -190,7 +197,13 @@ class Observations:
         self.other = hits
         # Pending groups only protect the memory of an already confirmed surface
         # from being erased, never create a new obstacle.
-        return p, hits, x[:, :2], reset, int(ok.sum())
+        raw = x[:, :2]
+        uncertain = a.get("range64", {}).get("EDGE_UNCERTAIN")
+        if uncertain:
+            # Preserve unknown evidence for clearing, never vote it as a wall.
+            uncertain_xy = np.asarray(uncertain)*D @ rot(p[2]).T + p[:2]
+            raw = np.vstack((raw,uncertain_xy))
+        return p, hits, raw, reset, int(ok.sum())
 
 
 class Map:
@@ -207,6 +220,7 @@ class Map:
         from boundary62 import Memory
 
         self.tip62 = Memory()
+        self.ray64 = None
 
     def _window(self, t, write):
         """Page timestamp layers in/out of an epoch's fixed 5 cm tiles."""
@@ -249,11 +263,13 @@ class Map:
         consecutive62=True,
         review62=None,
         source62=None,
+        ray_world=None,
     ):
         if reset:
             self.origin = None
         if self.origin is None:
             self.tip62.reset()
+            self.ray64 = None
             self.R = rot(p[2])
             self.angle = p[2]
             self.origin = p[:2].copy()
@@ -371,6 +387,15 @@ class Map:
                 review62,
                 source62,
             )
+        if getattr(ray_world,"scan64",None) and self.ray64 is None:
+            from ray64 import RayMemory
+            self.ray64 = RayMemory()
+        if self.ray64 is not None:
+            veto = np.zeros_like(new)
+            for protection in (guard,occupied):
+                if protection is not None:
+                    scatter(veto,index(protection),True)
+            self.ray64.update(self,ray_world,p,t,index,old,new,wall,raw,hits,veto)
         occ = wall >= t - 12.0
         from terrain37 import MAX_AGE_S
         invalid = occ.astype(np.uint8)

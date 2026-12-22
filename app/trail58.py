@@ -3,7 +3,7 @@
 import numpy as np
 from scipy.spatial import cKDTree
 from grid50 import D
-from proof57 import tail_coverage58, tail_extent58
+from proof57 import tail_coverage58, tail_extent58, tiny_other64
 from tune63 import REVERSE_DISTANCE, REVERSE_PROBE, TARGET_CONF, reverse_reach
 from scene55 import box_ok, finite
 
@@ -54,6 +54,13 @@ class Trail:
         # Do not reinterpret another person, a crowd or an unresolved detection
         # as a brief loss of the original track.
         count = r.get("detector_count")
+        candidates = r["identity"].get("candidates", [])
+        if (not lost_escape and owner is None and state == "LOST" and r.get("target_id") is None
+                and back.trigger == "LOST_FRONT_BLOCKED" and count == len(candidates) == 1
+                and r["identity"].get("reason") in ("LOW_RECENT", "SHORT_BOX")
+                and tiny_other64(candidates[0], target)
+                and r.get("track_ids") == [candidates[0]["id"]]):
+            return dict(owner=None, target=target, other64=candidates[0])
         if count not in (0, 1) or (count == 1 and r.get("track_ids") != [target]):
             return None
         if any(c.get("id") != target for c in r["identity"].get("candidates", [])):

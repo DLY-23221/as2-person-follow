@@ -177,28 +177,35 @@ def estimate(raw, mask, *, prior37=None, projected39=None, exclusive39=None, rev
     first, i = component(base, uv, core, box, exclusive39=exclusive39)
     second, j = component(base, alt, core, box, exclusive39=exclusive39)
     result.update(CAD_Z90=first, X_TEST=second)
-    # One projection can pick up a background tail beside a narrow distant torso.
-    # Refit the primary on actual common returns. Never discard a nearer layer.
-    if (review_wide
-            and first["status"] == "WIDE_DEPTH" and second["status"] == "OK"
-            and first["largest_fraction"] >= 0.90 and second["largest_fraction"] >= 0.90
-            and len(j) >= 100 and second["depth_span_m"] <= 0.25
-            and min(first["front44"], second["front44"]) >= 1.5
-            and abs(first["front44"] - second["front44"]) <= 0.12
-            and abs(first["front44"] - second["x_m"]) <= 0.25):
-        foreground = np.zeros(len(base), dtype=bool)
-        foreground[j] = True
-        retry, shared = component(base, uv, core, box, exclusive39=foreground)
-        if (retry["status"] == "OK" and len(shared) >= max(100, 0.50 * first["torso_points"],
-                                                            0.60 * len(j))
-                and retry["depth_span_m"] <= 0.25
-                and np.hypot(second["x_m"] - retry["x_m"], second["y_m"] - retry["y_m"]) <= 0.10):
-            result.update(review63="SEED_ONLY", primary63=retry)
-            if (prior37 is not None and 0 < prior37[2] <= 0.24
-                    and np.hypot(retry["x_m"] - prior37[0], retry["y_m"] - prior37[1])
-                        <= 0.22 + 2.3 * prior37[2]):
-                result["review63"] = "SHARED_TORSO"
-                first, i = retry, shared
+    # Either projection can include a background tail. Keep the original
+    # primary/secondary ordering for all later cross-projection checks.
+    if review_wide and {first["status"], second["status"]} == {"WIDE_DEPTH", "OK"}:
+        primary = first["status"] == "WIDE_DEPTH"
+        wide, narrow, pixels, trusted = (first, second, uv, j) if primary else (second, first, alt, i)
+        if (min(wide["largest_fraction"], narrow["largest_fraction"]) >= .90
+                and len(trusted) >= 100 and narrow["depth_span_m"] <= .25
+                and min(wide["front44"], narrow["front44"]) >= 1.5
+                and abs(wide["front44"] - narrow["front44"]) <= .12
+                and abs(wide["front44"] - narrow["x_m"]) <= .25):
+            foreground = np.zeros(len(base), dtype=bool)
+            foreground[trusted] = True
+            retry, shared = component(base, pixels, core, box, exclusive39=foreground)
+            if (retry["status"] == "OK" and len(shared) >= max(100, .50 * wide["torso_points"],
+                                                               .60 * len(trusted))
+                    and retry["depth_span_m"] <= .25
+                    and np.hypot(narrow["x_m"] - retry["x_m"], narrow["y_m"] - retry["y_m"]) <= .10):
+                result.update(review63="SEED_ONLY", primary63=retry if primary else first,
+                              wide_projection64="CAD_Z90" if primary else "X_TEST")
+                if not primary:
+                    result["secondary63"] = retry
+                if (prior37 is not None and 0 < prior37[2] <= .24
+                        and np.hypot(retry["x_m"] - prior37[0], retry["y_m"] - prior37[1])
+                            <= .22 + 2.3 * prior37[2]):
+                    result["review63"] = "SHARED_TORSO"
+                    if primary:
+                        first, i = retry, shared
+                    else:
+                        second, j = retry, shared
     if len(i) and second["status"] == "TWO_LAYERS":
         result["review37"] = "NEARER_LAYER" if second["nearer37"] else "UNRESOLVED"
         if (not second["nearer37"] and prior37 is not None and first["largest_fraction"] >= 0.90 and len(i) >= 25

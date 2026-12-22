@@ -198,9 +198,10 @@ class Search:
         self.bias = 1
         self.requery = False
         self.last_lock = None
+        self.center_origin = None
         self.extent = [0.0, 0.0]
         self.bypass = None
-        self.pass_checked = False
+        self.pass_checked = self.pass_moving = False
 
     def pass_obstacle(self, r, g, scene, diag):
         from follow17 import LIMIT, plan
@@ -225,8 +226,10 @@ class Search:
                 return "SCAN", [0., 0., math.copysign(speed, error)], arc
             diag["phase"] = "BYPASS_TURN_BLOCKED"
         elif abs(error) <= 0.075:
-            self.pass_moving = True
-            if abs(g.twist[2]) > 0.045:
+            # Settle once after turning. A walking gyro transient is not
+            # another turn. The measured, transition and command sweeps
+            # in Follow.step still run on every translation.
+            if not self.pass_moving and abs(g.twist[2]) > 0.045:
                 diag["phase"] = "BYPASS_SETTLE"
                 return None
             cmd = [BYPASS_SPEED, 0., 0.]
@@ -236,6 +239,7 @@ class Search:
             check = plan(scene.occupied63 | scene.warning63, scene.floor63, cmd, LIMIT,
                          BYPASS_PROBE, rear_ground=False)
             if check["status"] == "CLEAR" and assess(scene, path) == "CLEAR":
+                self.pass_moving = True
                 diag["phase"] = "BYPASS"
                 return "BYPASS", cmd, path
             diag.update(phase="BYPASS_BLOCKED", live=check["status"], route=assess(scene, path))
@@ -246,7 +250,11 @@ class Search:
         self.progress = self.sector = 0.
         self.extent = [0., 0.]
         self.last = None
-        self.used = True
+        # Only spend the one translation when it may already have started.
+        # A turn blocked or interrupted before takeoff can be planned again.
+        retry = (not self.pass_moving and abs(along) < .04 and abs(across) < .04
+                 and diag["phase"] in ("BYPASS_TURN_BLOCKED", "BYPASS_INTERRUPTED"))
+        self.used = self.pass_checked = not retry
         return None
 
     def remember(self, r, p):
@@ -264,6 +272,7 @@ class Search:
                 or r["t_s"] - self.last_lock > 0.35
             ):
                 self.reset()
+            self.center_origin = None
             self.last_lock = r["t_s"]
             self.task = r["task"]
             self.bias = sign
@@ -272,19 +281,40 @@ class Search:
             self.ref = (r["target_id"], r["t_s"])
             self.last = None
 
-    def can_retreat(self, r):
-        if not (self.step and self.ref and self.task == r["task"] and not self.done
+    def retreat_context64(self, r):
+        return bool(self.step and self.ref and self.task == r["task"] and not self.done
                 and r.get("back57") and r.get("trail58") and not r.get("api_error")
                 and not r.get("full57", {}).get("hits")
                 and r["path"].get("registered") and not r["path"]["map47"].get("reset")
                 and (self.start is None or r["t_s"] - self.start <= 120)
-                and self.total <= math.tau * 2 + .6):
+                and self.total <= math.tau * 2 + .6)
+
+    def can_retreat(self, r):
+        if not self.retreat_context64(r):
             return False
         identity = r.get("identity") or {}
         candidates = identity.get("candidates", [])
         if r.get("state") == r.get("identity_check") == "LOST":
-            return (r.get("status") == "NO_TARGET" and r.get("target_id") is None
-                    and r.get("detector_count") == 0 and not candidates)
+            if r.get("status") != "NO_TARGET" or r.get("target_id") is not None:
+                return False
+            count = r.get("detector_count")
+            if count == 0:
+                return not candidates
+            from proof57 import weak_search_boxes
+            raw = (r.get("overlap_review") or {}).get("raw", [])
+            if count == 1 and not raw and len(candidates) == 1:
+                raw = candidates
+            if (count == 1 and not raw and not candidates and not r.get("track_ids")
+                    and identity.get("reason") == "NO_TRACK" and r.get("single_raw64")):
+                raw = [r["single_raw64"]]
+            if (identity.get("prior_id") != self.ref[0]
+                    or identity.get("reason") not in ("LOW_CONF", "NO_TRACK")
+                    or any(q.get("gate") != "LOW_CONF" or q.get("id") == self.ref[0]
+                           or not number(q.get("recent_cos")) or q["recent_cos"] >= RECOVER_COS
+                           for q in candidates) or not weak_search_boxes(raw, count)):
+                return False
+            r["weak_boxes63"] = [dict(box=q["box"], confidence=q["confidence"]) for q in raw]
+            return True
         # A visible, unconfirmed track may only authorize moving away from a
         # blocked turn. Never reuse its previous depth or steer toward it.
         v = r.get("visual53") or {}
@@ -313,6 +343,57 @@ class Search:
         self.progress = self.sector = 0.
         self.extent = [0., 0.]
 
+    def center_visible(self, r, g, s, diag):
+        """Recover depth at the camera edge by yaw alone, never by extrapolating range."""
+        from proof57 import center_command
+        aim = r.get("aim44") or {}
+        packet = r["follow6"]
+        cause = packet.get("why")
+        angle = aim.get("ray_deg")
+        if (cause not in ("SPARSE", "LOW_COVERAGE", "TARGET_EDGE")
+                or packet.get("valid") or not g or s is None
+                or not g.diag.get("registered") or not g.diag.get("map47")
+                or g.diag["map47"].get("reset") or not 0 <= r["gap_ms"] <= 50
+                or r.get("identity_check") != "SINGLE" or r.get("detector_count") != 1
+                or r.get("status") not in ("SPARSE", "LOW_COVERAGE", "EDGE_CROP")
+                or not number(r.get("conf")) or not TARGET_CONF <= r["conf"] <= 1
+                or r.get("identity", {}).get("prior_id") != r.get("target_id")
+                or r.get("identity", {}).get("reason") != "ACCEPTED"
+                or aim.get("source") != "TORSO"
+                or (aim.get("clipped") is not False and not (
+                    cause == "TARGET_EDGE" and r.get("box") and r["box"][3] < 1078
+                    and r["box"][3] - r["box"][1] >= 105))
+                or not number(angle) or not 35 <= abs(angle) <= 65 or not number(aim.get("u"))
+                or angle * (960 - aim["u"]) <= 0):
+            return None
+        for name in ("CAD_Z90", "X_TEST"):
+            layer = r.get(name) or {}
+            front = layer.get("front44")
+            # At the image edge the alternative projection often includes
+            # distant background. Require the nearest return itself to be far.
+            conflict = layer.get("status") in ("TWO_LAYERS", "MIXED_DEPTH")
+            if (not conflict and (layer.get("nearer37")
+                    or layer.get("status") not in (None, "OK", "SPARSE", "LOW_COVERAGE"))):
+                return None
+            if (conflict or front is not None) and (
+                    not number(front) or front <= max(packet["goal"] + .10, 1.23)):
+                return None
+        heading = g.diag["odom30"][2]
+        if not math.isfinite(heading):
+            return None
+        key = (r["task"], r["target_id"], g.diag["map47"]["epoch"])
+        if self.center_origin is None or self.center_origin[0] != key:
+            self.center_origin = (key, heading, angle)
+        _, start, original = self.center_origin
+        # Limit a continuous search to the initially observed side, even on a frozen image.
+        delta = wrap(heading - start)
+        cmd = center_command(original, angle, delta)
+        if cmd is None:
+            return None
+        diag.update(phase="CENTER", cause=cause, initial_deg=original,
+                    bearing_deg=angle, turned_rad=delta)
+        return "CENTER", cmd, yaw_path(s, math.copysign(.14, angle))
+
     def inspect57(self, r, g, s):
         t = r["t_s"]
         if self.task != r["task"]:
@@ -324,11 +405,16 @@ class Search:
         def hold(why):
             diag["phase"] = why
             if self.bypass is not None:
+                self.used = self.pass_checked = self.pass_moving
                 self.bypass = None
                 self.first = self.last = None
                 self.progress = self.sector = 0.
                 self.extent = [0., 0.]
 
+        if state == "TRACK" and not r.get("api_error") and not self.bypass:
+            proposal = self.center_visible(r, g, s, diag)
+            if proposal is not None:
+                return proposal
         if state in ("PAUSED", "LOCKED", "TRACK", "REBOUND") or r.get("api_error"):
             return hold(state)
         if (
@@ -366,8 +452,10 @@ class Search:
             return hold("SCAN_DONE")
         nav = r.get("nav50", {})
         if nav.get("lost_retreat63"):
+            if self.bypass is not None and self.pass_moving:
+                self.used = True
             self.bypass = self.shift = None
-            self.pass_checked = True
+            self.pass_checked = self.used
             if nav.get("leg62"):
                 self.restart_sweep()
             diag.update(front_m63=nav.get("front_m63"), rear=(r.get("rear58") or {}).get("reason"))
@@ -376,7 +464,13 @@ class Search:
                 phase = (nav.get("attempt60") or {}).get("phase", phase)
                 if phase == "REAR_VETO":
                     phase = diag["rear"] or phase
-            return hold(phase)
+            # A rejected proposal is not an active leg. Keep trying both
+            # directions from this pose when no mapped exit can be started.
+            if (state != "LOST" or nav["mode"] != "LOST_FRONT_BLOCKED"
+                    or (nav.get("attempt60") or {}).get("phase") not in ("REAR_VETO", "SWEEP_VETO")):
+                return hold(phase)
+            diag["retreat_denied63"] = phase
+            self.pass_checked = False
         if self.first is None:
             self.first = t
         if t - self.first < 0.6:
@@ -402,12 +496,12 @@ class Search:
             "UNCERTAIN",
         ):
             return hold(state)
-        if not self.pass_checked:
-            self.pass_checked = True
+        if not self.pass_checked and self.bypass is None and not self.used:
             if (state == "LOST" and self.step and self.ref and r.get("detector_count") == 0
                     and not r.get("identity", {}).get("candidates") and not g.diag["map47"].get("reset")):
                 route = bypass_route(s, self.bias)
                 if route is not None:
+                    self.pass_checked = True
                     delta, length = route
                     origin = np.asarray(g.diag["odom30"][:2], float)
                     self.bypass = (origin, yaw + delta, length, t, r["seq"])
@@ -557,6 +651,10 @@ class Search:
                 if exact:
                     s.scan_arc63 = candidate
                 return "SCAN", [0., 0., way*rate], candidate
+            if self.step and not self.used:
+                self.pass_checked = False
+            diag["blocked63"] = dict(turn=why, rear=diag.get("retreat_denied63"),
+                                     detections=r.get("detector_count"))
             return hold("SWEEP_" + why)
         self.turn_blocked_since = None
         if why != "CLEAR":

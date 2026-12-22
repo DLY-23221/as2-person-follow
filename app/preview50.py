@@ -185,6 +185,26 @@ def draw_map(hud, row, last_map=None):
     hud60(panel, row, proj)
     tint = (167, 155, 136) if o.get("memory") else (70, 155, 252)
     paint_edges63(panel, proj(o.get("edges", [])), tint)
+    reviewed = "review63" in row.get("path", {}).get("evidence19", {}).get("geometry42", {})
+    if o.get("live56") is False or reviewed:
+        audit = row.get("path", {}).get("evidence19", {})
+        geo = audit.get("geometry42", {})
+        if geo:
+            # A fit is not an occupancy decision. Show only actual wall
+            # cells, with no interpolation across gaps or mixed cells.
+            walls, pending, blocked = set(), set(), set()
+            for group in audit["clusters"]:
+                if group["kind42"] == "WALL":
+                    layer = walls if group["decision"] == "CONFIRMED" else pending
+                else:
+                    layer = blocked
+                layer.update(map(tuple, group["cells"]))
+            for cells63, color in ((pending - blocked, (182,151,126)),
+                                   (walls - blocked, (240,228,72))):
+                if cells63:
+                    paint_edges63(panel, proj(np.array(list(cells63)) * .05), color)
+            text = ("CR " if reviewed else "") + f'W{len(geo["planes"])} C{geo["corners"]} K{geo.get("confirmed_corners63",0)}'
+            cv2.putText(panel, text, (205 if reviewed else 226,20), 0, .48 if reviewed else .51, (240,228,72), 1, cv2.LINE_AA)
     for key, color in [
         ("trail", (218, 138, 220)),
         ("alternative", (222, 142, 109)),
@@ -309,6 +329,17 @@ class Tap:
         )
         self.continuity26 = Continuity()
         self.perception = Perception(out)
+        self.wall_samples = None
+        if getattr(a, "record_corners", False):
+            from wall_samples63 import SessionSamples
+            self.wall_samples = SessionSamples(out)
+            self.perception.capture_walls63 = True
+            print("全程点云仅保存到本机", self.wall_samples.folder, flush=True)
+        elif getattr(a, "wall_samples", False):
+            from wall_samples63 import WallSamples
+            self.wall_samples = WallSamples(out, live=a.live)
+            self.perception.capture_walls63 = True
+            print("预演墙面点云仅保存到本机", self.wall_samples.folder, flush=True)
         self.perception.bank.head_check63 = HeadCheck(self.perception.bank)
         from map47 import Rolling
         self.perception.ground.online = Rolling(pose_only=True)
@@ -317,6 +348,7 @@ class Tap:
             from echoes63 import JointStrict63
 
             self.perception.strict32 = JointStrict63(filter_body=True)
+        self.perception.strict32.corner_review = getattr(a, "corner_review", False)
         if not self.perception.filter_legs:
             # Joint packets are still recorded independently for offline diagnosis.
             # Do not compute a full 12-joint mask that this mode discards.
@@ -502,6 +534,14 @@ class Tap:
             print("R6.63 同帧规划", dict(self.navcounts))
         finally:
             self.navlog.close()
+            if getattr(self.a, "record_corners", False):
+                samples = self.wall_samples
+                samples.close()
+                self.metrics["wall_samples63"] = samples.saved
+                self.metrics["wall_save_errors63"] = samples.failed
+                self.metrics["wall_skipped63"] = samples.skipped
+                print("点云记录成功、写入失败、队列满跳过", samples.saved,
+                      samples.failed, samples.skipped, flush=True)
 
     def close_sensors(self):
         if self.reader:
@@ -699,6 +739,8 @@ class Tap:
                 for reason in ref45.get("anchor_failed45", []):
                     self.metrics["self_ref45_" + reason] += 1
         r["geometry_ms"] = round((time.monotonic() - before) * 1000, 2)
+        if "start" in marks:
+            r["scan_worker_ms64"] = round(1000 * (time.monotonic() - marks["start"]), 3)
         clock_note = dict(self.perception.states.clock.note)
         r["path"] = dict(status=issue or "OK", clock20=clock_note, **ref45)
         self.metrics["clock_rate_frames"] += int(
@@ -835,6 +877,7 @@ class Tap:
             detector_wait_ms63=detector_wait,
             map_build_ms63=r["path"].get("map_build_ms47"),
             cluster_ms63=r["path"].get("cluster_ms63"),
+            native_available64=bool(getattr(self.perception.strict32, "native64", False)),
             support_ms63=r["path"].get("support_ms63"),
             reid_ms=getattr(self.vision, "last_reid_ms", None),
             mot_ms=getattr(self.vision, "last_mot_ms", None),
@@ -978,6 +1021,10 @@ class Tap:
             self.navlog.write(
                 json.dumps(nav, separators=(",", ":"), allow_nan=False) + "\n"
             )
+        if self.wall_samples is not None:
+            self.wall_samples.add(g, seq, tc)
+            self.metrics["wall_samples63"] = self.wall_samples.saved
+            self.metrics["wall_save_errors63"] = self.wall_samples.failed
         overlay = evidence(r, g.local if g else None, self.vision.segments)
         if self.bg:
             self.bg.record(g)
@@ -1120,9 +1167,25 @@ class Tap:
             )
             self.metrics["strict32_100pt_frames"] += int(bool(audit["clusters"]))
         geo = audit.get("geometry42", {})
+        if "review63" in geo:
+            edge = audit.get("range64",{})
+            self.metrics["ring_frames64"] += int(edge.get("source")=="ring")
+            self.metrics["edge_points64"] += edge.get("edge_points",0)
+            self.metrics["parallax_points64"] += edge.get("parallax",0)
+            self.metrics["ray_checks64"] += edge.get("ray_checks",0)
+            self.metrics["ray_freed64"] += len(edge.get("ray_free64",()))
+            self.metrics["corner_review_frames63"] += 1
+            self.metrics["corner_paired_points63"] += geo["review63"]["paired"]
+            self.metrics["corner_outside_points63"] += geo["review63"]["outside"]
+            self.metrics["corner_review_search_frames63"] += int(bool(r.get("seek57")))
         self.metrics["corner_retry63"] += geo.get("corner_retry63", 0)
         self.metrics["echo_cells63"] += sum(len(g.get("echo63", ())) for g in audit.get("clusters", ()))
         self.metrics["wall_fit_frames42"] += int(bool(geo.get("planes")))
+        self.metrics["corner_frames63"] += int(bool(geo.get("corners")))
+        self.metrics["confirmed_corner_frames63"] += int(bool(geo.get("confirmed_corners63")))
+        self.metrics["layer_corner_frames63"] += int(bool(geo.get("layer_corners63")))
+        self.metrics["spatial_refit_frames63"] += int(any(
+            m.get("spatial_refit63") for m in geo.get("planes", ())))
         self.metrics["wall_used_frames42"] += int(
             bool(r["sweep17"].get("wall_cells42"))
         )
@@ -1313,6 +1376,13 @@ def parse():
     gear.add_argument("--manual-low", action="store_true")
     p.add_argument("--width", "--window-width", type=int, help="窗口宽度")
     p.add_argument("--leg-filter", action="store_true", help="沿用实验性关节过滤")
+    p.add_argument("--corner-review", action="store_true",
+                   help="用试验性墙角和扫描线复核构建跟随、避障与搜索共用的占用地图")
+    recording = p.add_mutually_exclusive_group()
+    recording.add_argument("--record-corners", action="store_true",
+                           help="全程异步记录本机点云，供离线对照，不改变避障算法")
+    recording.add_argument("--wall-samples", action="store_true",
+                           help="预演时在本机保存最多150帧墙面拟合输入，不写入报告包")
     p.add_argument("command", nargs="?", help="用引号括起的目标描述")
     p.add_argument("--command", dest="command_flag", help="也可以用这个选项填写描述")
     p.add_argument(
@@ -1390,6 +1460,8 @@ def parse():
     if a.allow_sidestep and a.live and not a.auto_follow:
         p.error("--allow-sidestep 需要自动跟随")
 
+    if a.live and a.wall_samples:
+        p.error("--wall-samples 仅支持预演")
     if a.live and a.save_images:
         p.error("保存图像仅支持预演")
     if a.auto_follow and not a.live:
@@ -1471,6 +1543,9 @@ def session(a, cfg, vision, target):
         max_abs_vz_mps=MAX_ABS_VZ,
         max_xy_feedback_mps=MAX_SPEED_XY,
         max_forward_command_mps=a.brake_test or a.max_forward,
+        corner_review63=a.corner_review,
+        obstacle_method64="RANGE_HOUGH" if a.corner_review else "HOUGH",
+        record_corners63=a.record_corners,
         near_speed_mps=NEAR_V_MPS,
         near_yaw_rad_s=NEAR_W_RAD_S,
         pivot_rad_s=PIVOT_W_RAD_S,
@@ -1518,6 +1593,8 @@ def session(a, cfg, vision, target):
     )
     tap = None
     print("输出目录", folder, flush=True)
+    if a.corner_review:
+        print("CR 墙角复核已接入跟随、绕障和搜索。试验算法可能漏判斜面或细障碍。", flush=True)
     if not a.brake_test:
         print(
             f"速度上限  远距直行 {a.max_forward:.2f} m/s  近距 {NEAR_V_MPS:.2f} m/s  近距转弯 {NEAR_W_RAD_S:.2f} rad/s  原地 {PIVOT_W_RAD_S:.2f} rad/s  行进转弯 {DRIVE_W_RAD_S:.2f} rad/s",

@@ -418,10 +418,12 @@ class Guard:
         ) = None
         self.active = self.need_stop = False
         self.stop_retry_at = None
+        self.settling_for64 = None
         self.stop_ack_deadline = None
         self.session = None
         self.start_deadline = -1.0
         self.moves = self.stops = self.translations = self.hits = self.serial = 0
+        self.overlap_zero = None
         self.last = ZERO
         self.sent = -10.0
         self.notice = ""
@@ -598,6 +600,7 @@ class Guard:
             self.stop("STOP_NOT_ACKNOWLEDGED", fatal=True)
 
     def stop(self, why, release=True, fatal=False, *, plan_pause=False):
+        self.overlap_zero = None
         was = self.active
         session = self.session
         reverse = self.pause_reverse()
@@ -680,6 +683,7 @@ class Guard:
         self.last = ZERO
         self.yaw_check = None
         if moving:
+            self.settling_for64 = why
             request_t = self.clock()
             timeouts_only = True
             for attempt in range(1, 4):
@@ -744,7 +748,7 @@ class Guard:
             self.fault = why
             self.event("FAULT", why=why)
 
-    def soft_hold(self, why):
+    def soft_hold(self, why, *, overlap=False):
         # Depth-quality gates hold the robot without a hard StopMove or a
         # session disarm. A zero-velocity Move decelerates smoothly, and the
         # reset hit count still requires three fresh verified frames before
@@ -763,6 +767,10 @@ class Guard:
             self.event("SOFT_HOLD", why=why, code=code if type(code) is int else None)
             if type(code) is not int or code != 0:
                 self.stop("HOLD_NOT_ACKNOWLEDGED", plan_pause=True)
+                return
+            if overlap:
+                # Keep StopMove armed until fresh feedback confirms the zero.
+                self.overlap_zero = self.clock()
                 return
         self.need_stop = False
 
@@ -1088,7 +1096,15 @@ class Guard:
             # Keep the text task. Subsequent movement still requires fresh
             # verified frames, the same task, and a fresh service check.
             self.id_phase26 = self.resume_by = self.resume_after = None
-            if p.get("why") in SOFT_DEPTH_HOLD:
+            if (p["why"] == "IDENTITY_REVIEW" and p.get("overlap_hold63") is True
+                    and self.need_stop and self.overlap_zero is None
+                    and self.pending is None and self.verify is None and not self.brake_test
+                    and old and old.get("why") in ("NAV_DRIVE", "NAV_PIVOT")
+                    and self.accepts(old) and key(old) == key(p) == self.session
+                    and p["seq"] == old["seq"] + 1 and abs(self.last[0]) <= MAX_V
+                    and check_state(self.feedback, now) == "OK"):
+                self.soft_hold(p["why"], overlap=True)
+            elif p["why"] in SOFT_DEPTH_HOLD and self.overlap_zero is None:
                 self.soft_hold(p["why"])
             else:
                 self.stop(p["why"], release=False)
@@ -1197,7 +1213,7 @@ class Guard:
             and ("search43" in old) == ("search43" in p)
             and (
                 old.get("action57") == p.get("action57")
-                or {old.get("action57"), p.get("action57")} <= {None, "ALIGN"}
+                or {old.get("action57"), p.get("action57")} <= {None, "ALIGN", "CENTER"}
             )
             and key(old) == key(p)
             and p["t"] - old["t"] <= FRAME_MAX
@@ -1425,6 +1441,15 @@ class Guard:
                 "FRAME_STALE", release=self.pending is not None or not self.accepts(p)
             )
             return
+        if self.overlap_zero is not None:
+            if self.feedback["t"] > self.overlap_zero and quiet(self.feedback):
+                self.overlap_zero = None
+                self.need_stop = False
+            elif now - self.overlap_zero >= FRAME_MAX:
+                self.stop("IDENTITY_REVIEW", release=False)
+                return
+            else:
+                return
         if self.pending is not None:
             if now >= self.start_deadline or self.still is None:
                 self.stop("START_TIMEOUT")
@@ -1739,6 +1764,7 @@ def supervise(
             f = c.feedback
             a = dict(
                 why=c.reason(),
+                settling_for64=c.settling_for64 if c.verify is not None else None,
                 fault35=c.fault,
                 waiting35=c.wait34 is not None,
                 can_start=c.can_start() and not c.auto_enabled,
