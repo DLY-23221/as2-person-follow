@@ -97,3 +97,4 @@ R6.63 在加载基础配置后会覆盖部分阈值。当前候选人置信度�
 - 第三方来源和许可见 [依赖说明](docs/sources.md)、[SDK 目录](sdk/vendor/) 和 [机身几何许可](core/UNITREE_LICENSE.txt)。项目自身的发布许可由维护者决定。
 
 # as2-person-follow
+# as2-person-follow
