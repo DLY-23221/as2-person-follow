@@ -95,7 +95,7 @@ bash follow.sh --replay "$HOME/下载/你的报告_report.zip"
 
 - 核对有线网卡、DDS 域和相机标定。默认网卡为 `enp129s0`，域为 `0`，可用 `--interface`、`--domain` 指定。配置中的 `calibration.verified` 仍为 `false`，换设备或改变安装位置后需重新核对。
 - 文字选人使用 Qwen。程序从环境变量 `DASHSCOPE_API_KEY` 读取密钥，也可在终端按提示隐式输入。不要把密钥写进代码、配置或提交记录。
-- 初次文字选人会向云端发送目标描述和编号图像。开启 `--auto-search` 后，本地未确认时还可能提交参考截图和候选人截图。请确认相关人员允许上传，注意 API 费用。`--no-qwen-recover` 只关闭丢失后的云端复核。
+- 初次文字选人会向云端发送目标描述和编号图像。开启 `--auto-search` 后，本地未确认时还可能提交参考截图和候选人截图。`--no-qwen-recover` 只关闭丢失后的云端复核。
 
 ### 先做只读预演
 
