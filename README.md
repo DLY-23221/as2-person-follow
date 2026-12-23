@@ -20,24 +20,24 @@
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <strong>01 · 目标选择与跟随</strong><br>
+      <strong>01 · 跟随进入会议室</strong><br>
       <a href="runs/1.gif?raw=true"><img src="runs/1.gif" width="100%" alt="机器人选中绿色上衣目标，调整朝向并跟随"></a><br>
       <sub>从候选框选中目标，调整朝向并跟随。</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <strong>02 · 目标丢失与找回</strong><br>
+      <strong>02 · 跟随进入窄通道</strong><br>
       <a href="runs/2.gif?raw=true"><img src="runs/2.gif" width="100%" alt="白衣目标离开视野后，机器人转身搜索并恢复跟随"></a><br>
       <sub>目标离开视野后，转身搜索并恢复跟随。</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <strong>03 · 走廊与转角</strong><br>
+      <strong>03 · 跟随进入窄通道</strong><br>
       <a href="runs/3.gif?raw=true"><img src="runs/3.gif" width="100%" alt="机器人沿走廊跟随目标，在墙角调整行进方向"></a><br>
       <sub>沿走廊跟随，观察转角处的路线变化。</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <strong>04 · 多人场景跟踪</strong><br>
+      <strong>04 · 长时间跟随</strong><br>
       <a href="runs/4.gif?raw=true"><img src="runs/4.gif" width="100%" alt="多名行人同时入镜，跟踪框重叠时系统复核目标身份"></a><br>
       <sub>多人同时入镜，跟踪框重叠时复核身份。</sub>
     </td>
