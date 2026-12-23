@@ -345,24 +345,27 @@ class Search:
 
     def center_visible(self, r, g, s, diag):
         """Recover depth at the camera edge by yaw alone, never by extrapolating range."""
-        from proof57 import center_command
+        from proof57 import center_command, center_identity
         aim = r.get("aim44") or {}
         packet = r["follow6"]
         cause = packet.get("why")
         angle = aim.get("ray_deg")
+        box = r.get("box")
+        usable_crop = (aim.get("clipped") is True and isinstance(box, (list, tuple))
+                       and len(box) == 4 and all(map(number, box)) and 0 <= box[1] < box[3] < 1078
+                       and box[3] - box[1] >= 105 and (cause == "TARGET_EDGE" or box[1] < 3))
         if (cause not in ("SPARSE", "LOW_COVERAGE", "TARGET_EDGE")
                 or packet.get("valid") or not g or s is None
                 or not g.diag.get("registered") or not g.diag.get("map47")
                 or g.diag["map47"].get("reset") or not 0 <= r["gap_ms"] <= 50
-                or r.get("identity_check") != "SINGLE" or r.get("detector_count") != 1
+                or not center_identity(r.get("identity_check"), r.get("detector_count"))
+                or r.get("target_id") not in (r.get("track_ids") or ())
                 or r.get("status") not in ("SPARSE", "LOW_COVERAGE", "EDGE_CROP")
                 or not number(r.get("conf")) or not TARGET_CONF <= r["conf"] <= 1
                 or r.get("identity", {}).get("prior_id") != r.get("target_id")
                 or r.get("identity", {}).get("reason") != "ACCEPTED"
                 or aim.get("source") != "TORSO"
-                or (aim.get("clipped") is not False and not (
-                    cause == "TARGET_EDGE" and r.get("box") and r["box"][3] < 1078
-                    and r["box"][3] - r["box"][1] >= 105))
+                or (aim.get("clipped") is not False and not usable_crop)
                 or not number(angle) or not 35 <= abs(angle) <= 65 or not number(aim.get("u"))
                 or angle * (960 - aim["u"]) <= 0):
             return None

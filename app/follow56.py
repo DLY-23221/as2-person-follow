@@ -107,6 +107,13 @@ class Follow(Original):
     def step(self, r, world, failure=None, search=None):
         self.edges60.apply(r)
         p = self.pid.step(r, Intent(), None if self.brake_test else self.filter44)
+        if r.get("tracking_error66"):
+            # Never translate, search, or resume a retreat from a partial MOT update.
+            self.reset()
+            r["sweep17"] = dict(status="TRACKER_RESET", tests=[])
+            r["nav50"] = dict(seq=r["seq"],task=r["task"],t=r["t_s"],
+                              mode="TRACKER_RESET",cmd=ZERO.copy(),route=[],alternative=[])
+            return zero(p,"IDENTITY_REVIEW")
         if not self.brake_test:
             self.filter44.update(r, p, self.pid.goal)
             self.pace.apply(r, p, world)
@@ -147,6 +154,9 @@ class Follow(Original):
 
         if nav.get("continuation63"):
             r["seek57"] = dict(phase=nav["mode"], state=r["state"])
+        elif nav["mode"] == "BACKUP_WAIT_VISION" and r["state"] == "TRACK":
+            r["seek57"] = dict(phase=nav["mode"], state=r["state"])
+            return zero(p, "IDENTITY_REVIEW")
         elif search is not None and hasattr(search, "inspect57") and not failure:
             action = search.inspect57(r, world, scene)
         if action and action[0] == "CENTER" and (self.brake_test or nav["mode"] != "NO_FIX"):

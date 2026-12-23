@@ -65,6 +65,19 @@ $('action').textContent=[r.odom62?('原时刻里程计复核 '+({PASS:'通过',N
 ctx.fillStyle=r.memory?'#889db3':'#ffac70';if($("occ").checked)for(let q of r.edges||[]){let [x,y]=xy(q);ctx.fillRect(x-5,y-5,10,10)}
 line(r.hint_route,'#f18ed2',6,[12,10]);line(r.trail,'#d8abfc',4,[7,6]);line(r.alternative,'#8bacff',6,[10,10]);line(r.route,'#54e0c0',8);
 if(r.route?.length)circle(r.route.at(-1),'#54e0c0',9)
+const gate=r.passage65;
+if(gate){
+ const states={PASSAGE_DETECTED:'候选通道',PASSAGE_ALIGN:'对齐入口',PASSAGE_CROSSING:'穿越通道',PASSAGE_EXIT:'机尾已通过',PASSAGE_RECOVERY:'重新规划',NORMAL_FOLLOW:'正常跟随'};
+ const width=gate.width_m?' · 估计开口 '+(gate.width_m*100).toFixed(1)+' cm':'';
+ $('action').textContent=[states[gate.state]||gate.state, width, '　', $('action').textContent].join('');
+ if(['PASSAGE_ALIGN','PASSAGE_CROSSING'].includes(gate.state)){
+  const marks=gate.waypoints_m||[];
+  line(marks,'#69caff',3,[6,6]);
+  ctx.save();ctx.font='bold 21px sans-serif';
+  marks.forEach((q,i)=>{circle(q,'#69caff',7);let [x,y]=xy(q);ctx.fillText('ABC'[i],x+10,y-7)});
+  ctx.restore()
+ }
+}
 if(r.prediction){let [a,b]=xy(r.prediction);ctx.save();ctx.translate(a,b);ctx.rotate(.785);ctx.strokeStyle='white';ctx.lineWidth=3;ctx.strokeRect(-16,-16,32,32);ctx.restore()}
 circle(r.person,'#f1db66',13);
 ctx.fillStyle='#477da1';ctx.fillRect(540-.189*scale,664-.36*scale,.378*scale,.72*scale);

@@ -200,6 +200,7 @@ def camera(a, rt, sock, init, client_type):
 
 
 def lidar(a, sock):
+    from host43 import counters, diff
     from cyclonedds._clayer import ddspy_take
     from cyclonedds.core import Listener
     from cyclonedds.domain import DomainParticipant
@@ -248,6 +249,8 @@ def lidar(a, sock):
     lo, hi, base = gate(a)
     metadata["own_udp_drops_before"] = base
     warm_lost = metadata["dds_reported_lost"]
+    baseline = counters(a.interface)
+    previous = None
     take()
     seq = 0
     kept = {}
@@ -283,9 +286,23 @@ def lidar(a, sock):
                         sock.send(NOTIFY.pack(seq, t))
                     except (BlockingIOError, BrokenPipeError, ConnectionError, OSError):
                         metadata["signal_drops"] += 1
-                emit(output, t=t, seq=seq, frame=frame, stamp_ns=ns, cdr_bytes=len(raw))
                 if ns and ns > 0 and frame == "hesai_lidar":
                     put(a.buf, "lidar", seq, t, t, ns, raw)
+                # Publish first. Take a network snapshot only at a discontinuity,
+                # even if a later exception prevents the final lidar.json write.
+                note = {}
+                if previous is not None:
+                    elapsed = t - previous[0]
+                    delta = (ns - previous[1])*1e-9 if ns and previous[1] else 0.
+                    if max(elapsed,delta) >= .15:
+                        drops = own_drops()
+                        note["gap66"] = dict(receive_ms=round(1000*elapsed,3),
+                            stamp_ms=round(1000*delta,3),
+                            dds_lost=metadata["dds_reported_lost"]-warm_lost,
+                            socket_drops=None if drops is None or base is None else drops-base,
+                            since_start=diff(baseline,counters(a.interface)))
+                previous = (t,ns)
+                emit(output, t=t, seq=seq, frame=frame, stamp_ns=ns, cdr_bytes=len(raw), **note)
                 if not kept:
                     kept["first"] = (seq, raw)
                 kept["last"] = (seq, raw)

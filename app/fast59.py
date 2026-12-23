@@ -136,6 +136,9 @@ class Latency:
         from collections import deque
 
         self.prev = None
+        self.previous_pair = None
+        self.over_by_source = {}
+        self.over_after = {}
         self.values = deque(maxlen=6000)
         self.over = 0
         self.count = 0
@@ -148,13 +151,52 @@ class Latency:
             span = round((tc - self.prev) * 1000 + t["to_send_ms59"], 3)
             t["since_prev_scan_ms59"] = span
             self.over += int(span > 1000 * FRAME_MAX)
+            elapsed = (tc - self.prev) * 1000
+            t["pair_interval_ms66"] = round(elapsed, 3)
+            seq, stamp = self.previous_pair
+            if stamp is not None and r.get("stamp_ns") is not None:
+                t["cloud_interval_ms66"] = round((r["stamp_ns"]-stamp)*1e-6, 3)
+            if span > 1000 * FRAME_MAX:
+                if seq is not None and r.get("seq") is not None and r["seq"] != seq+1:
+                    cause = "SKIPPED_PAIR"
+                elif t.get("cloud_interval_ms66", 0) >= 150:
+                    cause = "CLOUD_GAP"
+                elif elapsed >= 150:
+                    cause = "DELIVERY_GAP"
+                else:
+                    cause = "PROCESSING"
+                t["over_source66"] = cause
+                self.over_by_source[cause] = self.over_by_source.get(cause, 0) + 1
+                if seq is not None:
+                    self.over_after[seq] = cause
             self.count += 1
         self.prev = tc
+        self.previous_pair = (r.get("seq"), r.get("stamp_ns"))
         self.values.append(t)
+
+    def stale_events(self, path):
+        """The guard logs the LAST installed frame, before a late replacement."""
+        from collections import Counter
+        import json
+        reasons = {"STOP": Counter(), "DISARM": Counter()}
+        if path.is_file():
+            with path.open() as f:
+                for line in f:
+                    if '"FRAME_STALE"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    name = event.get("event")
+                    if name in reasons and event.get("why") == "FRAME_STALE":
+                        reasons[name][self.over_after.get(event.get("seq"),"UNRESOLVED")] += 1
+        return {name: dict(values) for name,values in reasons.items()}
 
     def report(self):
         result = dict(
-            over_budget=self.over, intervals=self.count, sample_frames=len(self.values)
+            over_budget=self.over, intervals=self.count, sample_frames=len(self.values),
+            over_by_source66=dict(self.over_by_source),
         )
         for key in (
             "to_send_ms59",
@@ -169,6 +211,7 @@ class Latency:
             "support_ms63",
             "reid_ms",
             "mot_ms",
+            "flow_wait_ms66",
             "grid_ms59",
             "plan_ms47",
             "strips_ms59",

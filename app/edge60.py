@@ -323,8 +323,24 @@ def resolve_small(r, measured_iou=0.):
             continue
         q = raw[j]
         if (not box_ok(q.get("box"))
-                or not finite(q.get("confidence")) or not 0 < q["confidence"] < TARGET_CONF
+                or not finite(q.get("confidence")) or not 0 < q["confidence"] <= 1.
                 or not all(cos(q.get(k)) and q[k] <= .30 for k in ("target_cos", "score"))):
+            return False
+        # A stable full-body track can have another numbered box at knee
+        # height. Do not let a dissimilar lower-side crop take over the scan.
+        a, b, c, d = q["box"]
+        if (measured_iou >= .85 and r.get("conf", 0) >= .75
+                and depth["target"]["support"] >= 100
+                and other.get("relation") == "NO_SEPARATE_DEPTH"
+                and other.get("status") == "INSUFFICIENT_UNIQUE"
+                and 0 <= other.get("support",25) < 25
+                and q["confidence"] < .55 and max(q["target_cos"], q["score"]) <= .18
+                and b >= y + .48*height and d <= bottom and d-b <= .42*height
+                and (c <= x+.34*(right-x) or a >= right-.34*(right-x))):
+            resolved.add(j)
+            lateral.append(j)
+            continue
+        if q["confidence"] >= TARGET_CONF:
             return False
         if (linked and iou >= .75 and other.get("relation") == "UNRESOLVED"
                 and distinct_side64(depth["target"], other, box, q)):
@@ -333,7 +349,6 @@ def resolve_small(r, measured_iou=0.):
             continue
         if other.get("relation") != "NO_SEPARATE_DEPTH":
             return False
-        a, b, c, d = q["box"]
         area = (c-a)*(d-b)
         inside = max(0, min(c, right)-max(a, x))*max(0, min(d, bottom)-max(b, y))
         sparse = other.get("status") in ("SPARSE", "SMALL")

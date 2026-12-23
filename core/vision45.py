@@ -148,7 +148,7 @@ class Vision45(Vision):
         self.scene_features = features[:, 1:].copy() if self.overlap_review else None
         # Advance the tracker on empty frames too, so lost tracks actually age out.
         t_mot = time.perf_counter()
-        tracks = self.mot.update(dets, bgr, features)
+        tracks = self.tracks66(dets, bgr, features)
         self.last_mot_ms = round(1000 * (time.perf_counter() - t_mot), 3)
         persons = []
         for row in tracks:
@@ -166,3 +166,19 @@ class Vision45(Vision):
                 )
             )
         return persons
+
+    def tracks66(self, dets, bgr, features):
+        self.tracking_error66 = None
+        try:
+            return self.mot.update(dets, bgr, features)
+        except np.linalg.LinAlgError as exc:
+            from host43 import exception_site
+            # An update may have touched several tracks before failing. Do
+            # not use any of them or reset the global ID allocator. New
+            # IDs must go through the normal identity recovery procedure.
+            self.tracking_error66 = exception_site(exc, None)
+            self.mot.tracked_stracks.clear()
+            self.mot.lost_stracks.clear()
+            self.mot.gmc.reset_params()
+            self._prev_boxes = self._prev_feat = self.single_raw64 = None
+            return []

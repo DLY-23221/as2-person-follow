@@ -17,6 +17,7 @@ case "${1:-}" in
         "$py" scripts/weights.py --check-only
         exec "$py" scripts/check_models.py ;;
     --maps) exec "$py" app/inventory60.py ;;
+    --export-media) shift; exec "$py" app/media66.py "$@" ;;
     --replay|--simulate) exec "$py" app/run50.py "$@" ;;
     --timing-test) exec "$py" app/bench62.py ;;
     --bench) shift; exec "$py" app/bench59.py "$@" ;;
@@ -31,7 +32,7 @@ case "${1:-}" in
             done
             exit 0
         fi
-        for suite in test_reverse63 tests62 tests61 tests60 tests59 tests58 tests57 tests50 tests63 verify_strict32; do
+        for suite in test_reverse63 tests62 tests61 tests60 tests59 tests58 tests57 tests50 tests63 tests65 tests66 test_media66 verify_strict32; do
             "$py" "app/$suite.py"
         done
         export PYTHONPATH="$PWD"
@@ -48,6 +49,7 @@ case "${1:-}" in
         fi
         exec "$py" app/preview50.py "$@" ;;
     --help|-h) echo '离线  --check  --model-check  --sdk-check  --simulate  --replay 报告.zip  --maps  --bench  --timing-test  --box-test'
+               echo '本机录制  --live 或 --preview 追加 --record-media --shot-every 3   离线导出  --export-media 实验目录'
                echo '连接设备  --preview  --live  --reverse-test --live。请先阅读 README.md。' ;;
     *) echo '请运行 bash follow.sh --help 查看可用模式。' >&2; exit 2 ;;
 

@@ -18,6 +18,7 @@ from grid50 import (
     scatter,
 )
 from lattice50 import (
+    delayed_entry,
     target_visible,
     search,
     guidance,
@@ -30,11 +31,14 @@ from lattice50 import (
 from sweep16 import trajectory
 from grid50 import PASSAGE, L, B
 from lattice50 import corridor56, early56
+from passage_control65 import PassageController, steering
+from pivot61 import free
 from tune63 import NEAR_V_MPS, HEAD_CUT_RAD, DRIVE_W_RAD_S, PIVOT_W_RAD_S
 from tune63 import follow_speed, detour_cap
 from tune63 import REVERSE_DISTANCE, reverse_vx, reverse_reach
 from tune63 import MOVE_INTERVAL_S, YAW_ACCEL, WIDE_DETOUR_YAW_ACCEL
 from limits6 import horizon46
+from follow17 import LIMIT as DRIVE_LIMIT
 
 
 def gentler_turn(requested, previous, clear):
@@ -70,6 +74,152 @@ def direct_clear(scene, goal):
     return sweep(scene, dense(poses)) == "CLEAR"
 
 
+# Rank curvatures by the swept rectangle, including the trailing corners.
+# The templates are for scoring only. Check the exact command again below.
+CURVES64 = np.arange(-16, 17) * .10
+
+
+def passage_templates():
+    travel = np.linspace(0., .56, 17)[None, :]
+    yaw = np.clip(CURVES64[:, None] * travel, -.55, .55)
+    bend = np.minimum(travel, .55 / np.maximum(abs(CURVES64[:, None]), 1e-6))
+    scale = np.sinc(yaw/(2*np.pi)) * bend
+    x = scale * np.cos(.5*yaw) + (travel-bend)*np.cos(yaw)
+    y = scale * np.sin(.5*yaw) + (travel-bend)*np.sin(yaw)
+    return x, y, yaw, np.cos(yaw), np.sin(yaw)
+
+
+PASSAGE64 = passage_templates()
+
+
+def passage_curves(s, person, previous):
+    """Protect staggered door edges and the last corner beside the tail."""
+    body = s.relative(s.hits)
+    nearby = body[(abs(body[:, 0]) < 1.08) & (abs(body[:, 1]) < .85)]
+    sides = nearby[(nearby[:, 0] >= -.40) & (nearby[:, 0] <= .95)
+                   & (abs(nearby[:, 1]) <= .48)]
+    opposing = (sides[:, 1] >= B).any() and (sides[:, 1] <= -B).any()
+    # One side often disappears first. Do not immediately cut back toward
+    # the person while the other corner is still beside the body.
+    flank = (sides[:, 0] <= L+D) & (abs(sides[:, 1]) >= B) & (abs(sides[:, 1]) <= .34)
+    if not opposing and not flank.any():
+        return ()
+    x, y, yaw, c, sn = PASSAGE64
+    # Project occupied map squares on both body axes. Ignore the common
+    # initial pose in the ranking so we can steer away from a close edge.
+    clearance = np.full(x.shape, .16)
+    sources = [(nearby, s.yaw)]
+    if hasattr(s, "occupied63"):
+        from path6 import MID
+        live = np.argwhere(s.occupied63[MID-10:MID+22, MID-17:MID+18])
+        sources.append(((live - [10,17])*D, 0.))
+    for points, angle in sources:
+        pad = .5*D*(abs(np.cos(angle+yaw))+abs(np.sin(angle+yaw))) + .009
+        for start in range(0, len(points), 64):
+            u, v = points[start:start+64].T
+            dx, dy = u-x[...,None], v-y[...,None]
+            along = abs(c[...,None]*dx + sn[...,None]*dy) - L
+            across = abs(c[...,None]*dy - sn[...,None]*dx) - B
+            clearance = np.minimum(clearance, np.maximum(along, across).min(axis=2)-pad)
+    worst = clearance[:,1:].min(axis=1)
+    bearing = wrap(math.atan2(person[1], person[0])-s.yaw)
+    deviation = abs(yaw[:,-1]-bearing)
+    prior = previous[1]/previous[0] if previous[0] > .04 else 0.
+    merit = (worst + .5*clearance[:,1:].mean(axis=1) - .05*deviation
+             - .012*abs(CURVES64-prior) - .008*abs(CURVES64))
+    valid = (worst >= 0.) & (deviation <= .85)
+    return [(float(CURVES64[i]), round(float(worst[i]),4))
+            for i in np.argsort(-merit) if valid[i]][:4]
+
+
+def door_line(s, person, *, retreat=False):
+    """Find a pivot and a straight exit between staggered jambs.
+
+    With a failed rear query, also preview a reoriented 20 cm withdrawal.
+    A preview only selects a heading. It cannot certify the actual reverse.
+    """
+    from path6 import MID
+    from pivot61 import free
+    from trail58 import Trail
+
+    body = s.relative(s.hits)
+    nearby = body[(abs(body[:,0]) < 1.25) & (abs(body[:,1]) < 1.25)]
+    bearing = wrap(math.atan2(person[1],person[0])-s.yaw)
+    # After a diagonal withdrawal both jambs can be on the same side
+    # of the nose. Look for the opening along the target direction too.
+    def jambs(aligned):
+        sides = aligned[(aligned[:,0] >= -.4) & (aligned[:,0] <= 1.05)
+                        & (abs(aligned[:,1]) <= .65)]
+        return (sides[:,1] >= B).any() and (sides[:,1] <= -B).any()
+
+    if not (jambs(nearby) or jambs(nearby @ rot(bearing))):
+        return None
+    live = (np.argwhere(s.occupied63 | s.warning63)-MID)*D
+    live = live[(abs(live) < 1.25).all(axis=1)]
+    if retreat:
+        history = np.argwhere(s.history63[MID-17:MID+18,MID-17:MID+18]) - 17
+        if not len(history):
+            return None
+        turns = [sign*a for a in (.48,.66,.82,.94,1.)
+                 for sign in (1.,-1.) if abs(bearing-sign*a) < .72]
+    else:
+        turns = [0.]
+
+    # Test the union of translated body rectangles along each straight.
+    # Refine heading without snapping the initial pose to the 22.5 degree lattice.
+    angles = np.arange(-200,201)*.005
+    angles = angles[abs(angles-bearing) < .65]
+    if not len(angles):
+        return None
+    c, sn = np.cos(angles)[:,None], np.sin(angles)[:,None]
+    best = None
+    best_margin = 0.
+    for turn in turns:
+        axis = rot(turn)[:,0]
+        origin = -REVERSE_DISTANCE * axis if retreat else np.zeros(2)
+        probe = REVERSE_DISTANCE + .02
+        if retreat:
+            audit = {}
+            if not Trail.coverage(dict(rear=history @ rot(turn)), audit) or audit["required_m"] < probe:
+                continue
+        margin = np.full(len(angles), .12)
+        for points, offset in ((nearby,s.yaw),(live,0.)):
+            if not len(points):
+                continue
+            x,y = (points-origin).T
+            pad = .009 + .5*D*(abs(np.cos(angles+offset))+abs(np.sin(angles+offset)))
+            along = abs(c*x+sn*y-.28) - (.28+L)
+            across = abs(c*y-sn*x) - B
+            margin = np.minimum(margin, np.maximum(along,across).min(axis=1)-pad)
+        for k in np.argsort(-margin+.005*abs(angles-bearing))[:4]:
+            if margin[k] <= best_margin:
+                continue
+            heading = float(angles[k])
+            if not retreat and abs(heading) < .005:
+                continue
+            end = origin + .56*rot(heading)[:,0]
+            nodes = [[0.,0.,0.]]
+            if retreat:
+                nodes += [[0.,0.,turn], [*(-probe*axis),turn], [*origin,turn]]
+            nodes += [[*origin,heading],[*end,heading]]
+            path = dense(np.array(nodes))
+            if not free(live,path,.009):
+                continue
+            path[:,:2] = path[:,:2] @ rot(s.yaw).T
+            path[:,2] += s.yaw
+            if (sweep(s,path) == "CLEAR" and corridor56(s,path) >= PASSAGE
+                    and target_visible(s,path[-1,:2],person)
+                    and np.linalg.norm(path[-1,:2]-person) < np.linalg.norm(person)-.20):
+                best = (turn if retreat else heading), heading
+                best_margin = margin[k]
+                # Prefer a shorter turn once there is a centimetre of
+                # additional room. Otherwise compare all feasible headings.
+                if not retreat or best_margin >= .01:
+                    return best
+                break
+    return best
+
+
 class Retreat(NamedTuple):
     origin: np.ndarray
     direction: np.ndarray
@@ -98,8 +248,14 @@ class Local:
         self.spent60 = None
         self.bias62 = 0
         self.bearing62 = None
+        self.door_turn = None
+        self.door_entry = False
+        self.passage = PassageController()
 
     def cancel(self):
+        self.passage.reset()
+        self.door_turn = None
+        self.door_entry = False
         self.prev[:] = 0
         self.route = None
         self.progress.clear()
@@ -141,6 +297,7 @@ class Local:
     def decide(
         self, s, p, t, person, v, history, twist, *,
         applied_forward=None, try_pivot=None, check_rear=None, seq=None, departing=0.,
+        range_agrees=True,
     ):
         o = dict(
             mode="HOLD",
@@ -171,7 +328,7 @@ class Local:
 
         dt = 0.1 if self.last is None else min(0.2, max(0.02, t - self.last))
         self.last = t
-        gap = None if lost else np.linalg.norm(person)
+        gap = None if lost else float(np.linalg.norm(person))
         self.close = not lost and bool(gap <= self.gap + (0.1 if self.close else 0.055))
         if self.close:
             self.cancel()
@@ -187,7 +344,9 @@ class Local:
             if dist < -0.035 or abs(lateral) > 0.05:
                 return wait("BACKUP_DEVIATION", True)
             if dist >= length - 0.005:
+                realigned = getattr(self.back,"trigger",None) == "DOOR_REALIGNED"
                 self.cancel()
+                self.door_entry = realigned and not lost
                 o["leg62"] = 1
                 o["backed_m"] = round(dist, 4)
                 if lost:
@@ -195,9 +354,7 @@ class Local:
             elif self.spent60 is None and t - started > 5.5:
                 return wait("REPLAN_AFTER_BACKUP", True)
         if self.back is not None and self.spent60 is not None:
-            from follow17 import LIMIT
-
-            base = trajectory(twist, LIMIT)[0]
+            base = trajectory(twist, DRIVE_LIMIT)[0]
             relative = wrap(p[2] - math.atan2(-axis[1], -axis[0]))
             if abs(relative) > .10:
                 return wait("BACKUP_DEVIATION", True)
@@ -207,7 +364,7 @@ class Local:
             yaw_rad = float(np.max(abs(relative + base[:, 2])))
             excess = forward_m > .035 or lateral_m > .05
             sway = self.isolated_sway(t, applied_forward, relative, twist, dist,
-                                      lateral, excess, LIMIT)
+                                      lateral, excess, DRIVE_LIMIT)
             if yaw_rad > .10 or (excess and sway is None):
                 o["leg_seq"] = getattr(self.back, "seq", None)
                 o["brake63"] = dict(
@@ -235,8 +392,25 @@ class Local:
             return o
         from recovery57 import linear_exit, straight, overlap_review, margin_recovery
 
+        def door_pivot(delta, why):
+            from recovery57 import yaw_path, assess
+            from pivot61 import check
+            path = yaw_path(s,delta)
+            if (assess(s,path) != "CLEAR"
+                    or check(s,delta,getattr(s,"live_grid62",{})) != "CLEAR"):
+                return None
+            speed = math.copysign(min(.30,max(.04,abs(delta)*1.5)),delta)
+            self.route = self.alt = None
+            self.prev[:] = [0.,speed]
+            o.update(mode="PIVOT", cmd=[0.,0.,speed], route=ring(s,path[:,:2]),
+                     yaw_path=np.round(path[:,2]-s.yaw,3).tolist(), recovery57=why,
+                     width56_m=corridor56(s,path), heading_error=round(delta,4))
+            return o
+
         def retreat60(trigger):
             note = o["attempt60"] = dict(trigger=trigger, phase="CHECK_REAR")
+            if "passage65" in o:
+                o["passage65"].update(state="PASSAGE_RECOVERY",reason=trigger)
             if getattr(s, "reverse_hold63", False):
                 note["phase"] = "NO_REVERSE_FEEDBACK"
                 return wait(trigger, True)
@@ -246,6 +420,15 @@ class Local:
             stuck_before = self.stuck
             if not have_rear():
                 note["phase"] = "REAR_VETO"
+                if (trigger in ("OVERLAP", "NO_ROUTE") and range_agrees
+                        and risk == "CLEAR" and gap >= self.gap + .60
+                        and getattr(s,"map_gap64",False) and s.live60):
+                    option = door_line(s,person,retreat=True)
+                    if option and door_pivot(option[0],"DOOR_REALIGN"):
+                        delta, heading = option
+                        self.door_turn = (p.copy(),delta,heading)
+                        note.update(phase="ALIGN_REAR", preview_exit_rad=heading)
+                        return o
                 out = wait(trigger, True)
                 self.stuck = stuck_before
                 return out
@@ -287,6 +470,7 @@ class Local:
             return wait("PREPARE_BACKUP")
 
         if lost:
+            self.passage.reset()
             return retreat60("LOST_FRONT_BLOCKED")
         base = trajectory(twist)[0]
         base[:, :2] = base[:, :2] @ rot(s.yaw).T
@@ -295,7 +479,27 @@ class Local:
         goal, cost = guidance(s, person, v, history, self.gap)
         o.update(goal=ring(s, goal), measured=risk)
         start = sweep(s, np.array([[0, 0, s.yaw]]))
+        if self.door_turn is not None:
+            origin, delta, heading = self.door_turn
+            self.door_turn = None
+            turned = wrap(p[2]-origin[2])
+            remaining = delta-turned
+            bearing = wrap(math.atan2(person[1],person[0])-s.yaw)
+            if (s.live60 and range_agrees and gap >= self.gap+.60
+                    and risk == start == "CLEAR" and not s.reverse_hold63
+                    and np.linalg.norm(p[:2]-origin[:2]) < .14
+                    and abs(wrap(bearing+turned-heading)) < .65):
+                if abs(remaining) <= .035 or remaining*delta <= 0:
+                    if np.linalg.norm(twist) > .04:
+                        self.door_turn = (origin,delta,heading)
+                        return wait("BRAKE_BEFORE_BACKUP")
+                    # Never reuse predicted coverage to authorize translation.
+                    return retreat60("DOOR_REALIGNED")
+                if door_pivot(remaining,"DOOR_REALIGN"):
+                    self.door_turn = (origin,delta,heading)
+                    return o
         if start != "CLEAR":
+            self.passage.reset()
             o["recovery57"] = overlap_review(s, person)
             # With the nose blocked, try the mapped exit first. A lateral
             # near miss alone must not trigger a rear-ground query.
@@ -371,6 +575,73 @@ class Local:
                 leg_seq=getattr(self.back, "seq", None),
             )
             return o
+        # At a constriction follow a feasible local arc before the coarse
+        # 22.5-degree lattice or unilateral flank steering can request a pivot.
+        bearing = wrap(math.atan2(person[1], person[0])-s.yaw)
+        active = self.passage.world is not None
+        if (range_agrees and not self.stuck and risk == "CLEAR"
+                and (active or (gap >= self.gap + .60 and abs(bearing) < .85))):
+            guide = self.passage.guide(s,p,person,o)
+            if guide is not None:
+                error, live = guide
+                if abs(error) > .23 and door_pivot(error,"PASSAGE_ALIGN"):
+                    return o
+                curves = [(k,None) for k in steering(error,self.prev)] if abs(error) <= .23 else []
+                if self.passage.approach and curves:
+                    sign = math.copysign(1., wrap(self.passage.world.heading-s.yaw))
+                    curves.extend((sign*k,None) for k in (.2,.4,.6,.8,1.,1.2,1.4))
+            else:
+                curves = passage_curves(s, person, self.prev) if gap >= self.gap + .60 else []
+            for curvature, margin in curves:
+                cap = min(follow_speed(self.gap, gap, self.vmax), detour_cap(PASSAGE))
+                vel = round(min(cap, float(self.prev[0])+.32*dt, DRIVE_W_RAD_S/max(.01,abs(curvature))), 5)
+                w = max(-DRIVE_W_RAD_S, min(DRIVE_W_RAD_S, round(vel*curvature, 5)))
+                if vel <= .001 or abs(w-self.prev[1]) > .9*dt + 1e-5:
+                    continue
+                cmd = [vel, 0., w]
+                poses = rollout(s, vel, w, .56)
+                width = corridor56(s, poses)
+                # The long corridor probe can extend beyond the desired
+                # following point. Check standoff on the stopping arc.
+                if gap < self.gap+.60:
+                    stop = rollout(s,vel,w)
+                    if np.min(np.linalg.norm(stop[:,:2]-person,axis=1)) < self.gap-.005:
+                        continue
+                if (width < PASSAGE or sweep(s, poses) != "CLEAR"
+                        or (guide is not None and not free(live,poses,.009))
+                        or (guide is None and not target_visible(s, poses[-1,:2], person))
+                        or np.linalg.norm(poses[-1,:2]-person) > gap-(.30 if guide is None else .05)
+                        or sweep(s, rollout(s, vel, w, .15), True) != "CLEAR"):
+                    continue
+                mid = trajectory((np.asarray(twist)+cmd)*.5, DRIVE_LIMIT)[0]
+                mid[:,:2] = mid[:,:2] @ rot(s.yaw).T
+                mid[:,2] += s.yaw
+                if sweep(s, mid, True, rear_ground=False) != "CLEAR":
+                    continue
+                self.prev[:] = [vel,w]
+                self.door_entry = False
+                self.route = self.alt = None
+                o.update(mode="DRIVE", aim62="PASSAGE", result="PASSAGE_ARC", cmd=cmd,
+                         range_cap63=cap, width56_m=width,
+                         passage64=dict(curvature=round(curvature,3), margin_m=margin),
+                         heading_error=round(float(poses[-1,2]-s.yaw),3),
+                         route=ring(s,poses[:,:2]), yaw_path=np.round(poses[:,2]-s.yaw,3).tolist())
+                return o
+            if guide is not None:
+                if abs(error) >= .025 and door_pivot(error,"PASSAGE_ALIGN"):
+                    return o
+                self.passage.reset()
+                o["passage65"].update(state="PASSAGE_RECOVERY",reason="NO_CHECKED_ARC")
+        elif self.stuck:
+            self.passage.reset()
+        if self.door_entry:
+            # Recompute from measured displacement before the coarse lattice
+            # can aim at a different corridor. No stored arc is executed.
+            if range_agrees and risk == "CLEAR" and s.live60 and gap >= self.gap+.60:
+                option = door_line(s,person)
+                if option and door_pivot(option[0],"DOOR_ENTRY"):
+                    return o
+            self.door_entry = False
         global_goal = p[:2] + s.R @ goal
         cached = False
         if (
@@ -437,12 +708,32 @@ class Local:
             self.route = None
             self.alt = None
             # An exhausted expansion budget does not establish a blocked exit.
-            # Retry on the next scan without committing to a reverse leg.
+            # A confirmed obstruction on the direct probe can still justify
+            # pointing at a checked, improving exit. Never back on budget alone.
             if not len(path) and reason == "BUDGET":
+                if (risk == "CLEAR" and range_agrees and gap >= self.gap+.60
+                        and getattr(s, "live60", False) and hasattr(s,"live_grid62")
+                        and sweep(s, straight(s,.56)) == "COLLISION"):
+                    from recovery57 import escape, assess
+                    option = escape(s, person)
+                    if option:
+                        _, delta, _ = option
+                        angle = s.yaw+delta
+                        end = .56*rot(angle)[:,0]
+                        leg = dense(np.array([[0.,0.,angle],[*end,angle]]))
+                        if (np.linalg.norm(person-end) < gap-.25 and assess(s,leg) == "CLEAR"
+                                and door_pivot(delta,"BUDGET_EXIT")):
+                            return o
                 return wait("REPLAN_BUDGET")
             if not len(path):
                 from recovery57 import escape
 
+                if (reason in ("OVERLAP","NO_ROUTE") and risk == "CLEAR" and range_agrees
+                        and getattr(s,"live60",False) and hasattr(s,"occupied63")
+                        and gap >= self.gap+.60):
+                    option = door_line(s,person)
+                    if option and door_pivot(option[0],"DOOR_ENTRY"):
+                        return o
                 alt57 = escape(s, person)
                 if alt57 and not self.stuck and reason == "NO_ROUTE":
                     _, ang, arc = alt57
@@ -457,7 +748,22 @@ class Local:
                         return o
                 return retreat60(reason if reason else "NO_ROUTE")
             if sweep(s, dense(path)) != "CLEAR":
-                return wait("REJECT_SWEEP")
+                # A rejected first primitive will repeat at a stationary pose.
+                # A distant obstruction alone never authorizes a reverse.
+                if (len(path) > 1 and risk == "CLEAR" and range_agrees
+                        and getattr(s,"live60",False) and gap >= self.gap+.60
+                        and sweep(s,dense(path[:2])) == "COLLISION"):
+                    o.setdefault("passage65",{}).update(state="PASSAGE_RECOVERY",
+                                                         reason="BLOCKED_ENTRY")
+                    if hasattr(s,"occupied63"):
+                        option = door_line(s,person)
+                        if option and door_pivot(option[0],"DOOR_ENTRY"):
+                            return o
+                    return retreat60("BLOCKED_ENTRY")
+                path = delayed_entry(s,path)
+                if path is None:
+                    return wait("REJECT_SWEEP")
+                o["delayed_entry65"] = True
             self.time = t
             self.goal = global_goal
             raw = path
@@ -649,7 +955,11 @@ class Local:
                 (0.0, yaw),
             ]
         ):
-            if vel < 0.001 and abs(w) < 0.001:
+            # Use exactly the same zero-translation twist for a pivot in
+            # the sweep, telemetry and independent command verifier.
+            if vel <= .001:
+                vel = 0.
+            if not vel and abs(w) < .001:
                 continue
             if not w and abs(head) > 0.34:
                 continue
@@ -959,7 +1269,9 @@ class Navigator:
                 from recovery57 import strip_ground
 
                 strip_ground(world, strip, -1, scene=s)
-            return self.trail58.check(r, s, back)
+            ok = self.trail58.check(r, s, back)
+            s.map_gap64 = not ok and r["rear58"].get("reason") == "MAP_GAP"
+            return ok
 
         s.rear = False
         retry = r.get("reverse_replan63")
@@ -986,18 +1298,23 @@ class Navigator:
         carry = (self.trail58.continuation(r, self.local.back, lost_escape)
                  if self.local.spent60 is not None else None)
         back = self.local.back
-        search_leg = (back and back.trigger == "LOST_FRONT_BLOCKED"
-                      and self.anchor60 and self.anchor60[0] == binding
-                      and self.trail58.approved and self.trail58.approved[0] == (*binding, back.seq)
+        locked = (back and self.anchor60 and self.anchor60[0] == binding
+                  and self.trail58.approved and self.trail58.approved[0] == (*binding, back.seq)
+                  and r["identity"].get("prior_id") == self.trail58.approved[1])
+        track_review = (locked and r.get("state") == "TRACK" and r.get("status") == "OK"
+                        and r.get("identity_check") == "TARGET_OVERLAP"
+                        and binding[1] == self.trail58.approved[1] and not r.get("api_error")
+                        and d.get("registered") and not reset and r.get("back57") and r.get("trail58"))
+        search_leg = (locked and back.trigger == "LOST_FRONT_BLOCKED"
                       and getattr(search, "retreat_context64", None) and search.retreat_context64(r)
                       and r.get("state") == r.get("identity_check") == "LOST"
                       and r.get("status") == "NO_TARGET" and r.get("target_id") is None
-                      and r["identity"].get("prior_id") == search.ref[0] == self.trail58.approved[1])
+                      and search.ref[0] == self.trail58.approved[1])
         if carry and "other64" in carry and not search_leg:
             carry = None
         # Retain the original endpoint briefly on missing visual evidence.
         # This grants no motion and prevents SCAN from taking over mid-leg.
-        if search_leg and not lost_escape and not carry and r.get("detector_count"):
+        if track_review or (search_leg and not lost_escape and not carry and r.get("detector_count")):
             if self.wait_vision64 is None or self.wait_vision64[0] != back.seq:
                 self.wait_vision64 = back.seq, r["t_s"]
         else:
@@ -1062,7 +1379,7 @@ class Navigator:
               and 0 <= r["t_s"] - self.wait_vision64[1] <= .40
               and 0 <= r["t_s"] - back[3] <= 5.5):
             self.local.prev[:] = 0.
-            o = dict(mode="BACKUP_WAIT_VISION", cmd=[0., 0., 0.], lost_retreat63=True,
+            o = dict(mode="BACKUP_WAIT_VISION", cmd=[0., 0., 0.], lost_retreat63=bool(search_leg),
                      leg_seq=back.seq, attempt60=dict(trigger=back.trigger, phase="WAIT_VISION"))
         elif state is None:
             self.local.cancel()
@@ -1114,6 +1431,8 @@ class Navigator:
                 applied_forward=r.get("applied57"),
                 try_pivot=try_pivot,
                 departing=(r.get("motion46") or {}).get("departing64", 0.),
+                range_agrees=(r.get("xy_disagreement_m") is not None
+                              and 0 <= r["xy_disagreement_m"] <= .15),
                 check_rear=check_rear if s.live60 else None,
                 seq=r["seq"],
             )
@@ -1121,7 +1440,7 @@ class Navigator:
                 try_pivot(o)
         if o["mode"] not in ("SIDESTEP", "PREPARE_SIDE"):
             self.side63.anchor = None
-        if r.get("state") == "TRACK" and r.get("identity_check") not in (
+        if o["mode"] != "BACKUP_WAIT_VISION" and r.get("state") == "TRACK" and r.get("identity_check") not in (
             "DISTINCT",
             "SINGLE",
         ):
@@ -1136,6 +1455,8 @@ class Navigator:
             self.anchor60 = None
         if o.get("recovery57"):
             r["recovery57"] = o["recovery57"]
+        if (o.get("attempt60") or {}).get("trigger") == "BLOCKED_ENTRY":
+            o.setdefault("passage65",{}).update(state="PASSAGE_RECOVERY",reason="BLOCKED_ENTRY")
         o["edge62"] = dict(
             tips=sorted(fringe),
             released=s.released62,

@@ -107,6 +107,10 @@ class Panel:
         self.displayed = None
         self.send("cancel")
 
+    def capture_error(self):
+        self.displayed = None
+        self.send("capture_error")
+
     def receive(self):
         if self.closed:
             return

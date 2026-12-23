@@ -1830,6 +1830,8 @@ def supervise(
                             return
                         if op == "cancel":
                             c.stop("OPERATOR")
+                        elif op == "capture_error":
+                            c.stop("CAPTURE_ERROR", fatal=True)
                         elif op == "new_task":
                             c.new_task(msg.get("task"))
                         elif op == "frame":

@@ -27,7 +27,7 @@ import host43
 import panel56 as panel6
 from bundle6 import bundle
 from link43 import latest, xyz
-from pipeline62 import Latest, Background, isolated
+from pipeline62 import Latest, Background, FrameFlow, isolated
 from fast59 import Timing, grid_record, reverse_reason, write_row
 from place47 import Place, valid as valid_place
 from continuity26 import Continuity, paused_packet
@@ -213,6 +213,14 @@ def draw_map(hud, row, last_map=None):
     ]:
         if o.get(key):
             cv2.polylines(panel, [proj(o[key])], False, color, 3)
+    passage = o.get("passage65") or {}
+    if passage.get("state") in ("PASSAGE_ALIGN","PASSAGE_CROSSING"):
+        for name, point in zip("ABC",proj(passage["waypoints_m"])):
+            x,y = map(int,point)
+            cv2.circle(panel,(x,y),4,(255,210,90),-1)
+            cv2.putText(panel,name,(x+5,y-3),0,.42,(255,210,90),1,cv2.LINE_AA)
+    if passage.get("state"):
+        cv2.putText(panel,passage["state"],(158,301),0,.42,(255,210,90),1,cv2.LINE_AA)
     if o.get("person"):
         cv2.circle(panel, tuple(proj([o["person"]])[0]), 6, (85, 240, 255), -1)
     cv2.rectangle(panel, (154, 222), (180, 274), (255, 232, 215), 1)
@@ -308,6 +316,9 @@ def render47(frame, people, row, status, mode, overlay, seen, last_map=None):
 
 
 class Tap:
+    flow66 = None
+    media = None
+
     def __init__(self, a, cfg, vision, target, panel, trace, out):
         self.a = a
         self.vision = vision
@@ -479,6 +490,8 @@ class Tap:
             self.metrics["hud_expired63"] += 1
             return
         self.window.show(hud, seen, status)
+        if self.media is not None:
+            self.media.hud(seen, hud)
         self.metrics["hud_shown63"] += 1
         self.metrics["hud_over_200ms63"] += int(age > .20)
 
@@ -574,7 +587,9 @@ class Tap:
                 self.reader = Latest(fds, self.perception.prepare,
                                      detect=self.vision.detect63 if gpu else None,
                                      size=self.detector_size63)
-            item = self.reader.take()
+            # Wait in the handoff itself. A ready pair no longer has to go
+            # through a second window poll before computation starts.
+            item = self.reader.take(timeout=.003)
             if item is None:
                 return
             pair, frame, job, acquired, decoded = item[:5]
@@ -644,6 +659,8 @@ class Tap:
 
         try:
             if isinstance(self.vision, Vision45):
+                if self.flow66 is not None:
+                    self.flow66.start(frame)
                 detection = None
                 if ticket is not None:
                     started = time.monotonic()
@@ -655,6 +672,10 @@ class Tap:
                 people = self.vision(frame, on_segments=launch if job is not None else None,
                                      imgsz=use_imgsz if job is not None else None,
                                      force_reid=r["fresh_reid63"], detected63=detection)
+                if self.vision.tracking_error66:
+                    r["tracking_error66"] = dict(self.vision.tracking_error66,seq=seq)
+                    self.metrics["tracker_resets66"] += 1
+                    print("跟踪矩阵异常，暂停并重新确认身份", r["tracking_error66"], flush=True)
             else:
                 people = self.vision(frame)
             if self.search:
@@ -726,6 +747,10 @@ class Tap:
             if self.perception.strict32 is not None:
                 self.perception.strict32.reset()
             issue = str(exc)
+            if isinstance(exc, np.linalg.LinAlgError):
+                issue = "GEOMETRY_NUMERIC"
+                r["geometry_error66"] = host43.exception_site(exc, seq)
+                self.metrics["geometry_errors66"] += 1
             ref45 = getattr(exc, "reference45", {})
             if pose is not None:
                 ref45["pose_only63"] = pose
@@ -881,6 +906,7 @@ class Tap:
             support_ms63=r["path"].get("support_ms63"),
             reid_ms=getattr(self.vision, "last_reid_ms", None),
             mot_ms=getattr(self.vision, "last_mot_ms", None),
+            flow_wait_ms66=self.flow66.wait_ms if self.flow66 else None,
             plan_before_age=p["why"],
             ended=ended,
         )
@@ -930,6 +956,9 @@ class Tap:
         s = self.panel.push(sent, tc)
         r["timing21"]["ack34_ms"] = round(1000 * (time.monotonic() - tpush), 3)
         self.latency59.add(r, tc)
+        if self.media is not None:
+            # Reuse the already paired, unmodified camera JPEG after dispatch.
+            self.media.camera(seq, tc, jpg)
         tm = r["timing21"]
         if tm.get("matching62"):
             self.metrics["during_match62"] += 1
@@ -1117,6 +1146,8 @@ class Tap:
             self.snapshots.add(r, hud, ready)
             if self.window:
                 self.window.show(hud, self.panel.displayed, s)
+                if self.media is not None:
+                    self.media.hud(self.panel.displayed, hud)
         r["timing21"]["display_save34_ms"] = round(
             (time.monotonic() - ui_started) * 1000, 3
         )
@@ -1379,6 +1410,11 @@ def parse():
     p.add_argument("--corner-review", action="store_true",
                    help="用试验性墙角和扫描线复核构建跟随、避障与搜索共用的占用地图")
     recording = p.add_mutually_exclusive_group()
+    from media66 import interval
+    p.add_argument("--record-media", action="store_true",
+                   help="仅本机保存第一视角视频、跟随界面和回放网页截图，结束后生成动图")
+    p.add_argument("--shot-every", type=interval, default=3.,
+                   help="跟随界面和地图网页截图间隔，单位秒，默认 3")
     recording.add_argument("--record-corners", action="store_true",
                            help="全程异步记录本机点云，供离线对照，不改变避障算法")
     recording.add_argument("--wall-samples", action="store_true",
@@ -1426,8 +1462,8 @@ def parse():
         "--max-forward",
         type=float,
         choices=FORWARD_PROFILES,
-        default=MAX_V,
-        help="远距前进速度上限，单位 m/s，默认 0.30",
+        default=None,
+        help="远距前进速度上限，单位 m/s，实机自动跟随默认 0.90，其余默认 0.30",
     )
     p.add_argument(
         "--map-name", help="同一场地复用同名地图，支持中文、字母、数字、下划线和短横线"
@@ -1451,6 +1487,8 @@ def parse():
         help="仅封闭有人监护的空场，按增量环境地图选择每段 5 至 20 厘米的退距",
     )
     a = p.parse_args()
+    if a.max_forward is None:
+        a.max_forward = .90 if a.live and a.auto_follow else MAX_V
     if a.rear_trail and not a.allow_reverse:
         p.error("--rear-trail 需要 --allow-reverse")
     if a.search_step and not a.auto_search:
@@ -1612,11 +1650,19 @@ def session(a, cfg, vision, target):
             raise RuntimeError("请核对 AS2 有线网卡与 IPv4 地址。")
         with (
             isolated() as matcher62,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="flow66") as flow_pool,
             ThreadPoolExecutor(max_workers=1, thread_name_prefix="scan21") as pool,
             (out / "trace.jsonl").open("x", buffering=1) as log,
             contextlib.closing(panel6.Panel(a, out)) as panel,
         ):
             tap = Tap(a, cfg, vision, target, panel, log, out)
+            if getattr(a, "record_media", False):
+                from media66 import Recorder
+                tap.media = Recorder(folder, a.shot_every)
+                print("本机媒体目录", tap.media.directory, flush=True)
+            gmc = getattr(getattr(vision, "mot", None), "gmc", None)
+            if getattr(gmc, "method", None) == "sparseOptFlow":
+                tap.flow66 = vision.mot.gmc = FrameFlow(gmc, flow_pool)
             tap.pool = pool
             from maps57 import Catalogue
 
@@ -1634,6 +1680,9 @@ def session(a, cfg, vision, target):
                 with tap.timing59.run():
                     summary["capture"] = host43.record(a, out, tap)
             finally:
+                if tap.flow66 is not None:
+                    tap.metrics["flow_invalid66"] = tap.flow66.invalid
+                    vision.mot.gmc = gmc
                 tap.close47()
             print(
                 "地图结果",
@@ -1655,6 +1704,8 @@ def session(a, cfg, vision, target):
         raise
     finally:
         if tap:
+            if tap.media is not None:
+                summary["recording66"] = tap.media.close()
             summary.update(tap.summary())
         if summary.get("latency59"):
             print(
@@ -1662,8 +1713,15 @@ def session(a, cfg, vision, target):
                 summary["latency59"]["to_send_ms59"],
                 "相邻计划超过 240ms 预算次数",
                 summary["latency59"]["over_budget"],
+                "按点云间隔、配对和处理阶段分类",
+                summary["latency59"]["over_by_source66"],
             )
         sport = summary["sport"] = host43.loadmeta(out / "sport_summary.json")
+        if tap and a.live:
+            stale = tap.latency59.stale_events(out/"drive_events.jsonl")
+            summary["frame_stale66"] = stale
+            if any(stale.values()):
+                print("FRAME_STALE 停车与撤销分别统计", stale, flush=True)
         error = bool(
             sport.get("fault")
             or sport.get("stop_wait_incomplete")
@@ -1896,6 +1954,13 @@ def session(a, cfg, vision, target):
                     type(exc).__name__,
                     str(exc)[:200],
                 )
+        if tap and tap.media is not None and tap.media.video_count:
+            from media66 import export
+            print("采集会话已结束，正在本机导出视频和动图。", flush=True)
+            try:
+                export(folder, a.shot_every, recorded=not tap.media.error)
+            except Exception as exc:
+                print("媒体导出失败，可用 --export-media 重试", str(exc)[:200], flush=True)
     return (
         0
         if summary.get("processed") and summary["capture"].get("finished") and not error
@@ -1969,6 +2034,8 @@ def main():
     )
     if a.save_images:
         print("报告将包含未打码的现场对照图，分享前请检查。", flush=True)
+    if a.record_media:
+        print(f"已开启本机第一视角录像，每 {a.shot_every:g} 秒截图。视频和截图可能包含人脸，不进入报告 ZIP。", flush=True)
     nic = host43.nic(a.interface)
     if nic.get("carrier") != 1 or nic.get("has_ipv4") is False:
         print(

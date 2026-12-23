@@ -18,9 +18,7 @@ def kernel(k, turn=False):
     occ = np.zeros(pts.shape[:2], bool)
     for a in np.linspace(k * A, k * A + (A if turn else 0), 11 if turn else 1):
         v = np.abs(pts @ rot(a))
-        margin = D * 0.5 * (abs(math.sin(a)) + abs(math.cos(a))) + (
-            0.009 if turn else 0
-        )
+        margin = D * 0.5 * (abs(math.sin(a)) + abs(math.cos(a))) + .009
         occ |= (v[..., 0] <= L + margin) & (v[..., 1] <= B + margin)
     return occ.astype("uint8")
 
@@ -235,6 +233,12 @@ def search(s, person, goal, standoff, cost, blocked, reverse=False, budget=6200)
         path.append([(i - M) * D + ox, (j - M) * D + oy, wrap(k * A)])
         best = prev[best]
     path.reverse()
+    # A rotation at the start cell must pivot about the measured origin,
+    # not translate to the rounded grid centre on its first step.
+    for node in path:
+        if node[0] != ox or node[1] != oy:
+            break
+        node[:2] = [0.,0.]
     path[0] = [0.0, 0.0, s.yaw]
     return np.array(path), "FRONTIER" if partial else "FOUND", visited
 
@@ -345,6 +349,20 @@ def dense(path):
         n = max(1, math.ceil((math.hypot(*delta[:2]) + 0.46 * abs(delta[2])) / 0.017))
         blocks.append(a + np.arange(n)[:, None] / n * delta)
     return np.vstack(blocks + [path[-1:]])
+
+
+def delayed_entry(s, path):
+    """Try finishing the last part of a multi-step pivot during translation."""
+    moving = np.flatnonzero(np.any(path[:, :2] != 0., axis=1))
+    if not len(moving) or moving[0] < 3:
+        return None
+    # Leave the first primitive unchanged. Only accept a full rechecked path.
+    i = moving[0] - 1
+    candidate = path.copy()
+    candidate[i, 2] += .5 * wrap(path[i-1, 2] - path[i, 2])
+    if sweep(s, dense(candidate)) == "CLEAR":
+        return candidate
+    return None
 
 
 def smooth(s, path):

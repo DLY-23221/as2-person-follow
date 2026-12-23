@@ -95,6 +95,11 @@ def tiny_other64(candidate, target):
             and b[2]-b[0] <= 100 and b[3]-b[1] < 90)
 
 
+def center_identity(identity, count):
+    return type(count) is int and (
+        (identity == "SINGLE" and count == 1) or (identity == "DISTINCT" and count >= 2))
+
+
 def center_command(initial, bearing, turned):
     if (not all(number(v) for v in (initial, bearing, turned))
             or not 35 <= abs(initial) <= 65 or not 35 <= abs(bearing) <= 65
@@ -221,8 +226,8 @@ def checked57(p, auto_search):
                 and number(q.get("remaining")) and 0 < q["remaining"] <= BYPASS_LIMIT
                 and q.get("trail58") is None)
     if mode == "CENTER":
-        return bool(auto_search and p["reach"] == 0 and q.get("identity") == "SINGLE"
-                    and q.get("detectors") == 1
+        return bool(auto_search and p["reach"] == 0
+                    and center_identity(q.get("identity"), q.get("detectors"))
                     and q.get("cause") in ("SPARSE", "LOW_COVERAGE", "TARGET_EDGE")
                     and cmd == center_command(q.get("initial_deg"), q.get("bearing_deg"),
                                               q.get("turned_rad")))

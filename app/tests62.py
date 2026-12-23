@@ -268,6 +268,7 @@ class Pipeline(unittest.TestCase):
             panel56.start(a, base, "follow")
             cmd = start.call_args.args[0]
             self.assertTrue(set(flags).issubset(cmd))
+            self.assertEqual(float(cmd[cmd.index("--max-forward")+1]), .90)
             self.assertEqual(a.distance, 0.86)
             self.assertEqual(a.seconds, 0.0)
             self.assertNotIn("DASHSCOPE_API_KEY", start.call_args.kwargs["env"])
@@ -286,7 +287,9 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(started.wait(2))
         self.assertIsNone(w.take())
         link43.put(fds["camera"], "camera", 1, 1.025, 1, 1000, jpg)
+        self.assertTrue(w.wait_ready(2.))
         a = self.take(w)
+        self.assertFalse(w.wait_ready(.001))
         self.assertEqual(a[2].result(), (b"scan", 1000, 1, 1))
         self.assertEqual(a[1].shape, (32, 48, 3))
         self.assertEqual(w.paired, 1)

@@ -15,6 +15,165 @@ GAP = 0.5
 
 
 class Continuity64(unittest.TestCase):
+    def test_keep_clear_until_tail_passes_last_jamb(self):
+        from sim50 import simulate
+        for name in ("corner", "mirror", "slit"):
+            with self.subTest(name=name):
+                result, log = simulate(name)
+                self.assertNotIn("CONTACT", result["actions"])
+                self.assertEqual(result["result"], "AT_DISTANCE")
+                self.assertTrue(any(item.get("passage64") for item in log))
+                if name == "slit":
+                    self.assertTrue(any(.95 <= o["pose"][0] <= 1.4 and o["pose"][1] < -.9
+                                        for o in log))
+
+    def test_oblique_door_requires_a_mapped_exit_and_a_clear_turn(self):
+        from nav50 import door_line
+        from grid50 import rot
+        from path6 import MID, N as SIZE
+        for sign in (-1, 1):
+            s = build_scene([])
+            s.yaw = sign*2.488
+            points = np.array([[.411,-.279],[.48,-.29],[.63,-.237],[.67,-.206],
+                               [.749,-.145],[.789,-.115],[.899,-.094],[.494,.352],
+                               [.564,.343],[.603,.373],[.399,.471]])
+            s.hits = points*[1,sign] @ rot(s.yaw).T
+            s.occ[tuple(s.cells(s.hits).T)] = True
+            s.history63 = np.zeros((SIZE,SIZE),bool)
+            s.occupied63 = np.zeros_like(s.history63)
+            s.warning63 = np.zeros_like(s.history63)
+            target = rot(s.yaw) @ [2.,sign*.916]
+            self.assertIsNone(door_line(s,target,retreat=True))
+            s.history63[MID-17:MID+1,MID-17:MID+18] = True
+            # No return straight behind. A diagonal strip has coverage.
+            s.history63[MID-17:MID-9,MID-1:MID+2] = False
+            proposal = door_line(s,target,retreat=True)
+            self.assertIsNotNone(proposal)
+            turn, heading = proposal
+            self.assertGreater(sign*turn, 0)
+            self.assertLess(abs(heading), abs(turn))
+            s.warning63[MID+6,MID+5*sign] = True
+            self.assertIsNone(door_line(s,target,retreat=True))
+            s.warning63.fill(False)
+            # The actual heading after backing must still allow re-alignment.
+            s.hits += .20 * rot(s.yaw+turn)[:,0]
+            s.yaw += turn
+            s.occ[:] = False
+            s.occ[tuple(s.cells(s.hits).T)] = True
+            self.assertIsNotNone(door_line(s, target+.20*rot(s.yaw)[:,0]))
+
+    def test_door_turn_never_authorizes_a_reverse_by_itself(self):
+        from nav50 import Local
+        from unittest.mock import Mock
+        from grid50 import rot
+        for covered in (True,False):
+            local = Local()
+            scene = build_scene([])
+            scene.rear = scene.reverse_hold63 = False
+            scene.live60 = True
+            scene.live_grid62 = dict(occ=[], weak=[], drops=[])
+            scene.yaw = .45
+            local.door_turn = (np.zeros(3), .9, .34)
+            rear = Mock(return_value=covered)
+            def decide():
+                return local.decide(scene,np.array([0.,0.,scene.yaw]),1.,np.array([2.,.9]),
+                                    np.zeros(2),np.empty((0,2)),np.zeros(3),
+                                    check_rear=rear,seq=5)
+            self.assertEqual(decide()["mode"],"PIVOT")
+            rear.assert_not_called()
+            scene.yaw = .9
+            result = decide()
+            rear.assert_called_once_with(None)
+            if not covered:
+                self.assertEqual(result["cmd"],[0.,0.,0.])
+                self.assertIsNone(local.back)
+                continue
+            self.assertEqual(result["mode"],"PREPARE_BACKUP")
+            self.assertAlmostEqual(local.back.length,.20)
+            np.testing.assert_allclose(local.back.direction,-rot(.9)[:,0])
+
+    def test_offset_door_closed_loop(self):
+        from sim50 import SCENES, simulate
+        from unittest.mock import patch
+        for sign in (-1, 1):
+            boxes = [(1., .325, 1.35, 1.5), (1., -1.5, 1.35, -.325)]
+            with patch.dict(SCENES, {"door":(boxes,(3.,sign*.4))}):
+                result, log = simulate("door", 120)
+            self.assertGreater(result["end"][0], 1.8)
+            self.assertNotIn("CONTACT", result["actions"])
+            self.assertTrue(any(n.get("passage64") for n in log))
+            self.assertTrue(all(n["cmd"][0] > 0 for n in log if .7 < n["pose"][0] < 1.7))
+
+    def test_passage_uses_shallow_arc_and_preserves_sweeps(self):
+        from nav50 import Local
+        from grid50 import rot
+        from lattice50 import sweep
+        from follow17 import LIMIT
+        from sweep16 import trajectory
+        for sign in (1., -1.):
+            scene = Scene(np.zeros((N,N),bool), np.ones((N,N),bool), yaw=sign*.48)
+            # Offset jambs. A straight probe and a sharp turn both hit.
+            points = np.array([[.26,.279],[.28,.32],[.36,-.39],[.7,-.29],
+                               [.81,-.29],[.85,-.20],[.88,-.16],[.92,-.18]])
+            scene.hits = (points * [1.,sign]) @ rot(scene.yaw).T
+            scene.occ[tuple(scene.cells(scene.hits).T)] = True
+            target = rot(scene.yaw) @ np.array([3.28,sign*.98])
+            def run():
+                return Local().decide(scene, np.zeros(3), .1, target, np.zeros(2),
+                                      target[None,:], [0.,0.,0.])
+            out = run()
+            self.assertEqual(out.get("aim62"), "PASSAGE", out)
+            v, _, w = out["cmd"]
+            self.assertTrue(all(type(q) is float for q in out["cmd"]))
+            self.assertGreater(v, 0)
+            self.assertGreater(sign*w, 0.)
+            poses = trajectory(out["cmd"], LIMIT, .56)[0]
+            poses[:,:2] = poses[:,:2] @ rot(scene.yaw).T
+            poses[:,2] += scene.yaw
+            self.assertEqual(sweep(scene, poses, True), "CLEAR")
+            # At cruising speed the range cap (computed from a NumPy norm)
+            # can be the active limit. The command verifier accepts native scalars.
+            local = Local(vmax=.60)
+            local.prev[:] = [.25, sign*.1]
+            close = target * (1.72 / np.linalg.norm(target))
+            limited = local.decide(scene, np.zeros(3), .1, close, np.zeros(2),
+                                   close[None,:], [0.,0.,0.])
+            self.assertEqual(limited.get("aim62"), "PASSAGE", limited)
+            self.assertTrue(all(type(q) is float for q in limited["cmd"]))
+            # A farther partition across the passage requires global replanning.
+            old = scene.occ.copy()
+            wall = np.linspace([1.4,-1.], [1.4,1.], 121) @ rot(scene.yaw).T
+            scene.occ[tuple(scene.cells(wall).T)] = True
+            scene.hits = np.vstack((scene.hits, wall))
+            self.assertNotEqual(run().get("aim62"), "PASSAGE")
+            scene.occ[:] = old
+            scene.hits = scene.hits[:-len(wall)]
+            scene.hits = np.vstack((scene.hits, rot(scene.yaw) @ [.56,0.]))
+            self.assertNotEqual(run().get("aim62"), "PASSAGE")
+
+    def test_identity_distinguishes_persistent_lower_side_box(self):
+        from tests60 import subject
+        from edge60 import EdgeReview
+        def check(score=.04, relation="NO_SEPARATE_DEPTH", support=0, center=False):
+            review = EdgeReview()
+            for i in range(1,4):
+                r = subject()
+                r.update(seq=i, t_s=i*.1, x_m=1.98, y_m=.82, status="OK", track_ids=[7,51])
+                r["identity"]["trajectory40"] = dict(reason="NO_PREVIOUS")
+                q = r["overlap_review"]["raw"][1]
+                q.update(track_id=51, box=[135,410,410 if center else 321,613],
+                         confidence=.44, target_cos=score, score=score)
+                r["identity"]["candidates"].append(dict(id=51, box=q["box"], combined_cos=score))
+                r["people39"] = dict(target=dict(support=450), others=[
+                    dict(index=1, track=51, status="INSUFFICIENT_UNIQUE", support=support,
+                         relation=relation)])
+                review.apply(r)
+            return r["identity_check"]
+        self.assertEqual(check(), "DISTINCT")
+        for change in (dict(score=.52),dict(relation="FOREGROUND"),dict(center=True),
+                       dict(support=52)):
+            self.assertEqual(check(**change), "TARGET_OVERLAP")
+
     def test_overlap_geometry_rejects_nearer_or_competing_person(self):
         from tests60 import subject
         from edge60 import EdgeReview
@@ -1444,7 +1603,7 @@ class CornerReview63(unittest.TestCase):
              patch.object(sys.stdin, "isatty", return_value=True), \
              patch.dict(os.environ, DISPLAY=":0", DASHSCOPE_API_KEY="offline"):
             args = parse()
-            for speed in ([], ["--max-forward", "0.90"]):
+            for speed in ([], ["--max-forward", "0.30"], ["--max-forward", "0.90"]):
                 with patch.object(sys, "argv", ["preview50.py", *command[:-1], *speed, "测试"]):
                     original = parse()
                 with patch.object(sys, "argv", ["preview50.py", *command, *speed, "测试"]):
@@ -1452,8 +1611,7 @@ class CornerReview63(unittest.TestCase):
                 self.assertEqual(vars(reviewed), dict(vars(original), corner_review=True))
                 self.assertEqual(reviewed.seconds, 0.0)
                 self.assertFalse(reviewed.record_corners)
-                if speed:
-                    self.assertEqual(reviewed.max_forward, 0.90)
+                self.assertEqual(reviewed.max_forward, float(speed[-1]) if speed else .90)
         self.assertTrue(args.live and args.corner_review and args.auto_follow)
         self.assertTrue(args.allow_reverse and args.rear_trail and args.search_step)
         with TemporaryDirectory() as temp, patch("preview50.Window"):
@@ -1477,7 +1635,8 @@ class CornerReview63(unittest.TestCase):
                 p = tap.planner.step(r,g,search=tap.search)
                 tap.search.remember(r,p)
                 if p["valid"]:
-                    self.assertTrue(verified(dict(p,t=k*.1),auto_search=True))
+                    self.assertTrue(verified(dict(p,t=k*.1),auto_search=True,
+                                             max_forward=args.max_forward))
                 plans.append(p["why"])
                 if k >= 10:
                     self.assertIn("review63",r["path"]["evidence19"]["geometry42"])
@@ -2204,6 +2363,22 @@ class FieldIssues63(unittest.TestCase):
         self.assertEqual(out["cmd"], [0.,0.,0.])
         self.assertEqual(out["mode"], "REPLAN_BUDGET")
 
+    def test_budget_with_a_real_front_obstacle_can_turn_without_reverse(self):
+        from nav50 import Local
+        from unittest.mock import patch, Mock
+        rear = Mock(return_value=True)
+        scene = build_scene([(.55,0.), (.65,.0), (.35,.45)])
+        scene.rear = False
+        scene.live60 = True
+        scene.live_grid62 = dict(occ=[[11,0],[13,0],[7,9]], weak=[], drops=[])
+        with patch("nav50.search", return_value=([], "BUDGET", 6200)):
+            out = Local().decide(scene, np.zeros(3), 1., np.array([2.2,.65]), np.zeros(2),
+                                 np.empty((0,2)), np.zeros(3), seq=1, check_rear=rear)
+        rear.assert_not_called()
+        self.assertEqual(out["mode"], "PIVOT")
+        self.assertEqual(out["cmd"][:2], [0.,0.])
+        self.assertLess(out["cmd"][2],0.)
+
     def test_precise_scan_rejects_live_conflict_and_unknown_source(self):
         from recovery57 import precise_scan
         scene = build_scene([(.40,0.)])
@@ -2741,6 +2916,22 @@ class ReverseFeedback63(unittest.TestCase):
 
 
 class RetreatContinuity63(unittest.TestCase):
+    def test_overlap_pause_preserves_endpoint_without_authorizing_motion(self):
+        h = self.h
+        first = h.feed()
+        leg = first["proof57"]["leg_seq"]
+        def overlap(r, g):
+            r.update(identity_check="TARGET_OVERLAP", detector_count=2, track_ids=[1,51])
+        for _ in range(3):
+            paused = h.feed(-.04, mut=overlap)
+            self.assertFalse(paused["valid"])
+            self.assertEqual(paused["cmd"], [0.,0.,0.])
+        resumed = h.feed(-.055)
+        self.assertEqual(resumed["proof57"]["leg_seq"], leg)
+        self.assertAlmostEqual(resumed["proof57"]["remaining"], .145)
+        h.feed(-.06, mut=overlap)
+        self.assertFalse(h.feed(-.065, weak=True)["valid"])
+
     def setUp(self):
         from tests58 import Checks58
         self.h = Checks58()
@@ -4233,6 +4424,22 @@ class Interruptions63(unittest.TestCase):
             if search:
                 search.remember(r, p)
         return p
+
+    def test_center_distinct_and_top_crop_without_range(self):
+        from drive56 import verified
+        for cause, count in (("EDGE_CROP", 2), ("SPARSE", 1), ("LOW_COVERAGE", 2)):
+            args = dict(identity_check="DISTINCT" if count > 1 else "SINGLE",
+                        detector_count=count, track_ids=list(range(1, count+1)),
+                        box=[0,0,270,670], aim44=dict(source="TORSO", clipped=True,
+                                                      ray_deg=53., u=110))
+            p = self.edge(cause, **args)
+            self.assertEqual(p["cmd"], [0., 0., .2], p)
+            self.assertTrue(verified(p, auto_search=True))
+            bad = dict(p["proof57"], detectors=3-count)
+            self.assertFalse(verified(dict(p, proof57=bad), auto_search=True))
+            for change in (dict(track_ids=[2,3]), dict(identity_check="REVIEW"),
+                           dict(box=[0,0,270,1080])):
+                self.assertFalse(self.edge(cause, **(args | change))["valid"])
 
     def test_missing_side_depth_turns_only_towards_current_mask(self):
         from drive56 import verified

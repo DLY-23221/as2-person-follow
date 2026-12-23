@@ -1,6 +1,6 @@
 """Overlapped preparation without speculative motion/identity or stale pairing."""
 
-import time, os, multiprocessing
+import time, os, multiprocessing, threading
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
 from collections import deque
 from contextlib import contextmanager
@@ -38,13 +38,70 @@ def isolated():
         yield pool
 
 
+class FrameFlow:
+    """Run sparse optical flow on exactly the frame accepted by the consumer."""
+    def __init__(self, base, pool):
+        self.base = base
+        self.pool = pool
+        self.pending = None
+        self.wait_ms = None
+        self.invalid = 0
+
+    def start(self, frame):
+        # sparseOptFlow does not depend on YOLO boxes. Never advance on
+        # speculative images in the replaceable reader slot.
+        if self.pending is not None:
+            self.reset_params()
+        self.pending = (frame, self.pool.submit(self.base.apply, frame))
+
+    def apply(self, frame, detections=None):
+        item, self.pending = self.pending, None
+        start = time.monotonic()
+        try:
+            if item is None:
+                warp = self.base.apply(frame, detections)
+            elif item[0] is frame:
+                warp = item[1].result()
+            else:
+                item[1].result()
+                warp = None
+        except (cv2.error, np.linalg.LinAlgError):
+            warp = None
+        finally:
+            self.wait_ms = round((time.monotonic()-start)*1000,3)
+        # Do not collapse the track covariance with a singular affine map.
+        if (warp is None or np.shape(warp) != (2,3) or not np.isfinite(warp).all()
+                or abs(warp[0,0]*warp[1,1]-warp[0,1]*warp[1,0]) < 1e-6):
+            self.invalid += 1
+            self.base.reset_params()
+            return np.eye(2,3)
+        return warp
+
+    def reset_params(self):
+        if self.pending is not None:
+            from concurrent.futures import wait
+            wait([self.pending[1]])
+            self.pending = None
+        self.base.reset_params()
+
+
 class Latest(workers47.Latest):
     def __init__(self, fds, prepare, reader=link43.latest, *, detect=None, size=None):
         self.detect = detect
         self.size = size
+        self.available = threading.Event()
         # One owner for YOLO. No ReID, tracking, planner or drive state here.
         self.detector = ThreadPoolExecutor(1, thread_name_prefix="detect63") if detect else None
         super().__init__(fds, prepare, reader)
+
+    def wait_ready(self, timeout):
+        return self.available.wait(timeout)
+
+    def take(self, timeout=0.):
+        if timeout:
+            self.available.wait(timeout)
+        self.available.clear()
+        return super().take()
 
     def close(self):
         super().close()
@@ -115,9 +172,11 @@ class Latest(workers47.Latest):
                         if self.detector:
                             size = self.size()
                             self.slot += ((size, self.detector.submit(self.detect, image, size)),)
+                        self.available.set()
         except BaseException as exc:
             with self.lock:
                 self.fault = exc
+                self.available.set()
 
 
 class Background(Base):

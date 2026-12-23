@@ -31,6 +31,8 @@ def counters(iface):
         "rx_packets",
         "rx_bytes",
         "rx_errors",
+        "rx_crc_errors",
+        "rx_length_errors",
         "rx_dropped",
         "rx_missed_errors",
         "rx_fifo_errors",
@@ -117,6 +119,15 @@ def loadmeta(p):
     return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
 
 
+def exception_site(exc, seq):
+    """Preserve call sites without serializing inputs, exception text or locals."""
+    import traceback
+    stack = traceback.extract_tb(exc.__traceback__)
+    return dict(type=type(exc).__name__, seq=seq, stack=[
+        dict(file=Path(f.filename).name, line=f.lineno, function=f.name)
+        for f in stack[-12:]])
+
+
 def record(args, dest, tap):
     seconds = args.seconds
     print("等待 AS2 相机和点云就绪，按 q 退出。", flush=True)
@@ -129,6 +140,7 @@ def record(args, dest, tap):
     after = {}
     start = end = None
     issue = None
+    fault = None
     try:
         children["camera"] = start_worker(args, "camera", dest, a, fds["camera"])
         children["lidar"] = start_worker(args, "lidar", dest, b, fds["lidar"])
@@ -168,7 +180,9 @@ def record(args, dest, tap):
                 save(dest / "window.json", {"start": start, "end": end})
                 print("正在结束传感器采集。", flush=True)
             if getattr(tap, "last", None) == previous:
-                time.sleep(0.003)
+                reader = getattr(tap, "reader", None)
+                if not hasattr(reader, "wait_ready"):
+                    time.sleep(0.003)
         if getattr(tap, "panel", None):
             tap.panel.cancel()
         after = counters(args.interface)
@@ -181,19 +195,24 @@ def record(args, dest, tap):
     except KeyboardInterrupt:
         issue = "INTERRUPTED"
     except Exception as e:
-        import traceback
-
-        traceback.print_exc()
         issue = type(e).__name__
+        fault = exception_site(e, getattr(tap, "last", None))
     finally:
         if a:
             a.close()
             b.close()
         if getattr(tap, "panel", None):
             try:
-                tap.panel.cancel()
+                if fault and hasattr(tap.panel, "capture_error"):
+                    tap.panel.capture_error()
+                else:
+                    tap.panel.cancel()
             except Exception:
                 pass
+        if fault:
+            print("采集异常", fault, flush=True)
+        if before and not after:
+            after = counters(args.interface)
         if getattr(tap,"reader",None) is not None:tap.reader.close()
         stop(children)
         for f in fds.values():
@@ -209,6 +228,7 @@ def record(args, dest, tap):
         codes=codes,
         counters_delta=diff(before, after),
         problem=issue,
+        fault66=fault,
         decoder_ok=cloud.get("sdk_decoder_crosscheck"),
         camera_ok=bool(cam),
         finished=not issue and not any(codes.values()),
