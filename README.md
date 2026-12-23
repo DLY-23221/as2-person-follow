@@ -1,6 +1,50 @@
-# AS2 Person Follow
+<h1 align="center">AS2 Person Follow</h1>
 
-Unitree AS2-W 人体跟随项目 · R6.63
+<p align="center">
+  <strong>Unitree AS2 四足机器人人体跟随</strong> · R6.63<br>
+  视觉选人及身份跟踪 · 激光雷达避障 · 局部路径规划
+</p>
+
+<p align="center">
+  <a href="#实机演示">实机演示</a> ·
+  <a href="#安装">安装</a> ·
+  <a href="#不通电也能运行">离线验证</a> ·
+  <a href="#连接设备前">实机准备</a> ·
+  <a href="docs/operation.md">操作说明</a>
+</p>
+
+## 实机演示
+
+以下动图来自 AS2 的第一视角。绿色框标出当前跟踪的人，左下角显示局部地图，右侧显示跟随状态和速度。点击动图可查看原尺寸画面。
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>01 · 目标选择与跟随</strong><br>
+      <a href="runs/1.gif?raw=true"><img src="runs/1.gif" width="100%" alt="机器人选中绿色上衣目标，调整朝向并跟随"></a><br>
+      <sub>从候选框选中目标，调整朝向并跟随。</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>02 · 目标丢失与找回</strong><br>
+      <a href="runs/2.gif?raw=true"><img src="runs/2.gif" width="100%" alt="白衣目标离开视野后，机器人转身搜索并恢复跟随"></a><br>
+      <sub>目标离开视野后，转身搜索并恢复跟随。</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>03 · 走廊与转角</strong><br>
+      <a href="runs/3.gif?raw=true"><img src="runs/3.gif" width="100%" alt="机器人沿走廊跟随目标，在墙角调整行进方向"></a><br>
+      <sub>沿走廊跟随，观察转角处的路线变化。</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>04 · 多人场景跟踪</strong><br>
+      <a href="runs/4.gif?raw=true"><img src="runs/4.gif" width="100%" alt="多名行人同时入镜，跟踪框重叠时系统复核目标身份"></a><br>
+      <sub>多人同时入镜，跟踪框重叠时复核身份。</sub>
+    </td>
+  </tr>
+</table>
+
+## 跟随原理
 
 通过 RGB 图像选择目标，使用 YOLO11s-seg、BoT-SORT 和 ReID 保持目标身份，结合激光点云、地面记录和里程计规划运动。通道畅通时跟随目标人的当前位置，受阻时尝试绕行。分段倒车、丢失后转身搜索和移动搜索需要显式开启。
 
@@ -76,7 +120,7 @@ bash follow.sh --live --auto-follow --auto-low \
 
 开始前保持静止约 2 秒。窗口中按 **S** 或 **空格** 停止，**R** 重选，**Q** 退出。实验报告在 `runs/` 中生成，并会尝试另存到 `~/下载/`。
 
-需要录像时，在预演或实机指令末尾追加 `--record-media --shot-every 3`。按 Q 结束后，在本次实验的 `media/` 目录查看第一视角视频、跟随窗口与回放网页的定时截图及 GIF。画面可能含人脸，仅保存在本机。详见[本机录像与定时截图](docs/operation.md#本机录像与定时截图)。
+需要录像时，在预演或实机指令末尾追加 `--record-media --shot-every 3`。按 Q 结束后，在本次实验的 `media/` 目录查看第一视角视频、跟随窗口与回放网页的定时截图及 GIF。录像默认保存在本机。公开分享前请确认画面中人员同意。详见[本机录像与定时截图](docs/operation.md#本机录像与定时截图)。
 
 ## 代码导航
 
@@ -98,6 +142,3 @@ R6.63 在加载基础配置后会覆盖部分阈值。当前候选人置信度�
 - 仓库包含固定的 SDK 依赖、几何参数和数值回归样本。`tests/fixtures/sdk.jpg` 是合成灰度图。`wall_r662.json` 保存旧规划器在合成墙面场景上的对照结果。
 - [忽略规则](.gitignore) 默认排除虚拟环境、权重、运行日志、地图、现场照片和实验压缩包。发布前用 `git status --short` 和 `git diff --cached --stat` 复核待提交内容，避免提交个人数据和密钥。
 - 第三方来源和许可见 [依赖说明](docs/sources.md)、[SDK 目录](sdk/vendor/) 和 [机身几何许可](core/UNITREE_LICENSE.txt)。项目自身的发布许可由维护者决定。
-
-# as2-person-follow
-# as2-person-follow
